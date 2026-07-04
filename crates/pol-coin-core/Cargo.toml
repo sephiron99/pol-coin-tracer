@@ -1,0 +1,18 @@
+[package]
+name = "pol-coin-core"
+version = "0.0.1"
+authors = [ "sephiron <sephiron@hanmail.net>" ]
+edition = "2024"
+
+[dependencies]
+# ethers = { git = "https://github.com/sephiron99/ethers-rs/" }
+# # Ethers' async features rely upon the Tokio async runtime.
+# tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+# # Flexible concrete Error Reporting type built on std::error::Error with customizable Reports
+# eyre = "0.6"
+# ethers-etherscan = { git = "https://github.com/sephiron99/ethers-rs/" }
+# ethers-core = { git = "https://github.com/sephiron99/ethers-rs/" }
+chrono = "0.4.38"
+chrono-tz = { version = "0.10.0", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
