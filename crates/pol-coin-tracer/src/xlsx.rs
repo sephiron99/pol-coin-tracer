@@ -152,12 +152,23 @@ pub fn write(
         .unwrap_or("");
     let chain_name = chain.to_string();
 
+    // 재가공 편의를 위해 컬럼별 셀 형식을 단일화: 일련번호·수량·KRW가치·Fee는 숫자 셀,
+    // 나머지는 텍스트 셀. 값이 없으면 빈 셀로 남김 (cells() 배열 idx → 시트 col = idx+1)
+    const AMOUNT_IDX: usize = 10;
+    const FEE_IDX: usize = 13;
+
     for (i, record) in records.iter().enumerate() {
         let row = (i + 1) as u32;
         sheet.write(row, 0, row)?; // 일련번호는 숫자 셀
         let c = cells(record, wallet, coin, &chain_name, tz);
         for (col, cell) in c.iter().enumerate() {
-            sheet.write(row, (col + 1) as u16, cell.as_str())?;
+            if col == AMOUNT_IDX || col == FEE_IDX {
+                if let Ok(v) = cell.parse::<f64>() {
+                    sheet.write_number(row, (col + 1) as u16, v)?;
+                }
+            } else {
+                sheet.write(row, (col + 1) as u16, cell.as_str())?;
+            }
         }
 
         // KRW가치 = 수량 × 그 UTC 날짜의 USD 시세 × USD/KRW 환율. 시세 없으면 빈 칸 유지
