@@ -6,7 +6,7 @@ use alloy_primitives::{Address, TxHash};
 use chrono::{NaiveDate, TimeZone};
 use clap::Parser;
 use foundry_block_explorers::{Client, account::TokenQueryOption};
-use pol_coin_core::settings::Settings;
+use pol_coin_core::{settings::Settings, value_usd::PriceBook};
 use record::Record;
 
 /// 암호화폐·토큰 거래 추적 CLI
@@ -46,6 +46,44 @@ struct Cli {
 fn day_start_utc<Tz: TimeZone>(date: NaiveDate, tz: &Tz) -> Option<i64> {
     let midnight = date.and_hms_opt(0, 0, 0)?;
     Some(tz.from_local_datetime(&midnight).earliest()?.timestamp())
+}
+
+/// KRW가치 계산용 시세 테이블 조회. 실패해도 내보내기는 계속하고 KRW만 빈 칸으로 둠
+async fn fetch_prices(selected: &[&Record], chain: Chain) -> PriceBook {
+    let native = chain
+        .named()
+        .and_then(|c| c.native_currency_symbol())
+        .unwrap_or("");
+    let mut symbols = std::collections::BTreeSet::new();
+    for r in selected {
+        match r {
+            Record::Normal(_) if !native.is_empty() => {
+                symbols.insert(native.to_string());
+            }
+            Record::Erc20(e) => {
+                symbols.insert(e.token_symbol.clone());
+            }
+            _ => {}
+        }
+    }
+
+    let times: Vec<i64> = selected.iter().filter_map(|r| r.timestamp()).collect();
+    let (Some(&min), Some(&max)) = (times.iter().min(), times.iter().max()) else {
+        return PriceBook::default();
+    };
+    let to_date = |ts| chrono::DateTime::from_timestamp(ts, 0).map(|dt| dt.date_naive());
+    let (Some(from), Some(to)) = (to_date(min), to_date(max)) else {
+        return PriceBook::default();
+    };
+
+    let symbols: Vec<String> = symbols.into_iter().collect();
+    match PriceBook::fetch(&symbols, from, to).await {
+        Ok(prices) => prices,
+        Err(e) => {
+            eprintln!("경고: 시세 조회 실패({e}) — KRW가치는 빈 칸으로 둠");
+            PriceBook::default()
+        }
+    }
 }
 
 #[tokio::main]
@@ -126,7 +164,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     if let Some(path) = &cli.output {
-        xlsx::write(path, &selected, cli.wallet, cli.chain, tz)?;
+        let prices = fetch_prices(&selected, cli.chain).await;
+        xlsx::write(path, &selected, cli.wallet, cli.chain, tz, &prices)?;
         println!("{}건을 {}에 저장", selected.len(), path.display());
     }
     Ok(())

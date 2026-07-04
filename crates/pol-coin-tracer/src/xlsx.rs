@@ -7,8 +7,9 @@ use alloy_primitives::{
     Address,
     utils::{format_ether, format_units},
 };
-use chrono::{TimeZone, Utc};
+use chrono::{DateTime, TimeZone, Utc};
 use chrono_tz::Tz;
+use pol_coin_core::value_usd::PriceBook;
 use rust_xlsxwriter::{Format, Workbook};
 
 use crate::record::Record;
@@ -124,17 +125,22 @@ fn cells(record: &Record, wallet: Address, coin: &str, chain_name: &str, tz: Tz)
     }
 }
 
-/// 레코드 목록을 xlsx로 저장
+/// KRW가치 컬럼의 시트 상 위치 (0-based)
+const KRW_COL: u16 = 12;
+
+/// 레코드 목록을 xlsx로 저장. KRW가치는 시세 테이블에서 계산해 숫자 셀로 기재
 pub fn write(
     path: &Path,
     records: &[&Record],
     wallet: Address,
     chain: Chain,
     tz: Tz,
+    prices: &PriceBook,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut workbook = Workbook::new();
     let sheet = workbook.add_worksheet();
     let bold = Format::new().set_bold();
+    let krw_fmt = Format::new().set_num_format("#,##0");
 
     for (col, h) in HEADERS.iter().enumerate() {
         sheet.write_with_format(0, col as u16, *h, &bold)?;
@@ -149,8 +155,19 @@ pub fn write(
     for (i, record) in records.iter().enumerate() {
         let row = (i + 1) as u32;
         sheet.write(row, 0, row)?; // 일련번호는 숫자 셀
-        for (col, cell) in cells(record, wallet, coin, &chain_name, tz).iter().enumerate() {
+        let c = cells(record, wallet, coin, &chain_name, tz);
+        for (col, cell) in c.iter().enumerate() {
             sheet.write(row, (col + 1) as u16, cell.as_str())?;
+        }
+
+        // KRW가치 = 수량 × 그 UTC 날짜의 USD 시세 × USD/KRW 환율. 시세 없으면 빈 칸 유지
+        let symbol = &c[9];
+        if let (Ok(amount), Some(ts)) = (c[10].parse::<f64>(), record.timestamp()) {
+            if let Some(krw) = DateTime::from_timestamp(ts, 0)
+                .and_then(|dt| prices.krw_value(symbol, dt.date_naive(), amount))
+            {
+                sheet.write_number_with_format(row, KRW_COL, krw.round(), &krw_fmt)?;
+            }
         }
     }
 
