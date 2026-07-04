@@ -1,9 +1,13 @@
+mod record;
+mod xlsx;
+
 use alloy_chains::Chain;
 use alloy_primitives::{Address, TxHash};
 use chrono::{NaiveDate, TimeZone};
 use clap::Parser;
-use foundry_block_explorers::Client;
+use foundry_block_explorers::{Client, account::TokenQueryOption};
 use pol_coin_core::settings::Settings;
+use record::Record;
 
 /// 암호화폐·토큰 거래 추적 CLI
 #[derive(Parser)]
@@ -32,6 +36,10 @@ struct Cli {
     /// 조회 종료날짜 (포함; setting.toml의 timezone 기준)
     #[arg(long, value_name = "YYYY-MM-DD")]
     to: Option<NaiveDate>,
+
+    /// 조회 결과를 저장할 xlsx 파일 경로
+    #[arg(short = 'o', long, value_name = "FILE")]
+    output: Option<std::path::PathBuf>,
 }
 
 /// 해당 타임존의 그 날짜 00:00을 UTC 유닉스 초로 변환
@@ -67,26 +75,59 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let client = Client::new(cli.chain, cli.api_key)?;
 
-    let txs = client.get_transactions(&cli.wallet, None).await?;
-    let txs: Vec<_> = if from_ts.is_some() || to_ts.is_some() {
-        txs.into_iter()
-            .filter(|t| {
-                let Ok(ts) = t.time_stamp.parse::<i64>() else {
-                    return false;
-                };
-                from_ts.is_none_or(|f| ts >= f) && to_ts.is_none_or(|e| ts < e)
-            })
-            .collect()
-    } else {
-        txs
+    let normals = client.get_transactions(&cli.wallet, None).await?;
+    let erc20s = client
+        .get_erc20_token_transfer_events(TokenQueryOption::ByAddress(cli.wallet), None)
+        .await?;
+
+    // 일반 트랜잭션과 ERC-20 전송을 시간순으로 병합.
+    // 같은 시각이면 안정 정렬 덕분에 일반 트랜잭션(수수료 행)이 토큰 전송보다 앞에 옴
+    let mut records: Vec<Record> = normals
+        .into_iter()
+        .map(Record::Normal)
+        .chain(erc20s.into_iter().map(Record::Erc20))
+        .collect();
+    records.sort_by_key(|r| r.timestamp().unwrap_or(i64::MIN));
+
+    if from_ts.is_some() || to_ts.is_some() {
+        records.retain(|r| {
+            let Some(ts) = r.timestamp() else { return false };
+            from_ts.is_none_or(|f| ts >= f) && to_ts.is_none_or(|e| ts < e)
+        });
+    }
+
+    // 최종 대상: 타겟 트랜잭션이 지정되면 그 해시의 레코드들만(일반+토큰 전송), 아니면 전체
+    let selected: Vec<_> = match cli.tx {
+        Some(target) => records.iter().filter(|r| r.hash() == Some(target)).collect(),
+        None => records.iter().collect(),
     };
 
     match cli.tx {
-        Some(target) => match txs.iter().find(|t| t.hash.value() == Some(&target)) {
-            Some(t) => println!("타겟 트랜잭션: {t:#?}"),
-            None => println!("기준지갑 내역에 타겟 트랜잭션 {target} 이(가) 없음"),
-        },
-        None => println!("트랜잭션 {}건", txs.len()),
+        Some(target) if selected.is_empty() => {
+            println!("기준지갑 내역에 타겟 트랜잭션 {target} 이(가) 없음")
+        }
+        Some(_) => {
+            for r in &selected {
+                println!("타겟 트랜잭션: {r:#?}");
+            }
+        }
+        None => {
+            let erc20 = selected
+                .iter()
+                .filter(|r| matches!(r, Record::Erc20(_)))
+                .count();
+            println!(
+                "총 {}건 (일반 트랜잭션 {}건, ERC-20 전송 {}건)",
+                selected.len(),
+                selected.len() - erc20,
+                erc20
+            );
+        }
+    }
+
+    if let Some(path) = &cli.output {
+        xlsx::write(path, &selected, cli.wallet, cli.chain, tz)?;
+        println!("{}건을 {}에 저장", selected.len(), path.display());
     }
     Ok(())
 }
