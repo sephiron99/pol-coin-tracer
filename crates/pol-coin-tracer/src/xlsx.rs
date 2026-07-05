@@ -138,7 +138,7 @@ pub fn write(
     prices: &PriceBook,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut workbook = Workbook::new();
-    let sheet = workbook.add_worksheet();
+    let sheet = workbook.add_worksheet().set_name("거래내역")?;
     let bold = Format::new().set_bold();
     let krw_fmt = Format::new().set_num_format("#,##0");
 
@@ -182,7 +182,76 @@ pub fn write(
         }
     }
 
+    write_manual(&mut workbook)?;
     workbook.save(path)?;
+    Ok(())
+}
+
+/// '설명서' 시트: 컬럼 의미·기재 규칙·시세 산정 방식
+fn write_manual(workbook: &mut Workbook) -> Result<(), rust_xlsxwriter::XlsxError> {
+    let sheet = workbook.add_worksheet().set_name("설명서")?;
+    let bold = Format::new().set_bold();
+    sheet.set_column_width(0, 22)?;
+    sheet.set_column_width(1, 110)?;
+
+    // (항목, 설명) — 설명이 비어 있으면 구역 제목으로 취급해 볼드 처리
+    let rows: &[(&str, &str)] = &[
+        ("개요", ""),
+        (
+            "거래내역 시트",
+            "기준지갑의 일반 트랜잭션과 ERC-20 토큰 전송을 시간순으로 병합한 내역. \
+             한 트랜잭션에서 여러 전송이 일어나면(스왑 등) 같은 tx hash의 행이 여러 개 생긴다",
+        ),
+        ("", ""),
+        ("컬럼 설명", ""),
+        ("일련번호", "행 번호 (숫자)"),
+        ("종류(입금 or 출금)", "기준지갑이 보낸 쪽이면 출금, 받은 쪽이면 입금"),
+        ("기준지갑주소", "조회 대상 지갑 주소"),
+        ("지갑명의자", "기준지갑 명의자 — 아직 데이터 소스가 없어 빈 칸"),
+        ("출금한지갑주소/명의자", "자산이 나간 지갑. 종류=출금이면 기준지갑의 정보가 들어감"),
+        ("입금한지갑주소/명의자", "자산이 들어온 지갑. 종류=입금이면 기준지갑의 정보가 들어감"),
+        (
+            "거래날짜/거래시간",
+            "setting.toml의 timezone 기준 표시 (기본 KST). 내부 처리는 UTC",
+        ),
+        (
+            "코인/토큰종류",
+            "네이티브 코인 또는 ERC-20 토큰 심볼. 심볼은 위조될 수 있으므로 토큰은 비고의 컨트랙트 주소로 확인",
+        ),
+        ("수량", "코인/토큰 단위 수량 (숫자, f64 근사 — 15유효자리 초과분은 반올림)"),
+        (
+            "KRW가치",
+            "수량 × 거래일(UTC) USD 종가 × 당일 USD/KRW 환율 (숫자). 시세 없는 토큰(미상장·스캠)은 빈 칸",
+        ),
+        ("블록체인이름", "조회한 체인 (예: mainnet)"),
+        (
+            "Fee",
+            "가스비 = gas_price × gas_used, 네이티브 코인 단위 (숫자). \
+             같은 해시의 ERC-20 행은 중복 집계 방지를 위해 빈 칸",
+        ),
+        ("tx hash", "트랜잭션 해시"),
+        ("비고", "실패 / 컨트랙트 생성 / ERC-20(토큰 컨트랙트 주소)"),
+        ("", ""),
+        ("산정·형식 규칙", ""),
+        (
+            "KRW 시세 출처",
+            "USD 시세: Binance 공개 일봉 종가(USDT 마켓 근사, USDT는 1 USD로 간주). \
+             환율: ECB 고시(Frankfurter), 주말·공휴일은 직전 영업일 환율",
+        ),
+        (
+            "셀 형식",
+            "일련번호·수량·KRW가치·Fee는 숫자 셀, 나머지는 텍스트 셀. 값이 없으면 빈 셀 — 한 컬럼에 형식을 섞지 않음",
+        ),
+    ];
+    for (row, (name, desc)) in rows.iter().enumerate() {
+        let row = row as u32;
+        if desc.is_empty() {
+            sheet.write_with_format(row, 0, *name, &bold)?;
+        } else {
+            sheet.write(row, 0, *name)?;
+            sheet.write(row, 1, *desc)?;
+        }
+    }
     Ok(())
 }
 
