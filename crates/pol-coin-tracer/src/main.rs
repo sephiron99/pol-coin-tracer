@@ -37,7 +37,7 @@ struct Cli {
     #[arg(long, value_name = "YYYY-MM-DD")]
     to: Option<NaiveDate>,
 
-    /// 조회 결과를 저장할 xlsx 파일 경로
+    /// 조회 결과를 저장할 xlsx 파일 경로 (기본: <지갑앞8자>_<시작일>_<종료일>.xlsx)
     #[arg(short = 'o', long, value_name = "FILE")]
     output: Option<std::path::PathBuf>,
 }
@@ -155,10 +155,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    if let Some(path) = &cli.output {
-        let prices = fetch_prices(&selected, cli.chain).await;
-        xlsx::write(path, &selected, cli.wallet, cli.chain, tz, &prices)?;
-        println!("{}건을 {}에 저장", selected.len(), path.display());
-    }
+    // xlsx는 항상 저장. 경로를 지정하지 않으면 지갑·조회기간으로 파일명 자동 생성
+    let path = cli.output.unwrap_or_else(|| {
+        let wallet = cli.wallet.to_string();
+        format!("{}_{from}_{to}.xlsx", &wallet[..10]).into()
+    });
+    let prices = fetch_prices(&selected, cli.chain).await;
+    xlsx::write(&path, &selected, cli.wallet, cli.chain, tz, &prices)?;
+    println!("{}건을 {}에 저장", selected.len(), path.display());
     Ok(())
 }
