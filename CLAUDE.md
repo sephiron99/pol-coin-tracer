@@ -24,7 +24,7 @@ Rust cargo workspace (edition 2024).
   * `settings.rs` — `setting.toml` 로더 (`timezone` 설정, 기본 KST)
   * `value_usd.rs` — `PriceBook`: 일별 USD 시세(Binance 공개 일봉, USDT 마켓 근사 — 키 불필요)와 USD/KRW 환율(Frankfurter/ECB) 조회, KRW 환산. UTC 날짜 기준 일 단위 종가 근사
   * `provider.rs`, `tx.rs` — 미구현, `lib.rs`에 미등록
-* `crates/pol-coin-tracer` — CLI 바이너리. Etherscan V2로 지갑의 일반 트랜잭션과 ERC-20 토큰 전송을 통합 조회(시간순 병합, `src/record.rs`의 `Record` enum). clap 기반 옵션: `--api-key`(env: `ETHERSCAN_API_KEY`), `--wallet`(env: `WALLET_ADDRESS`), `--tx`(타겟 트랜잭션 해시, 선택), `--chain`(이름 또는 체인 ID, 기본 mainnet), `--from`/`--to`(조회 날짜 범위 `YYYY-MM-DD`, 양끝 포함, `setting.toml` 타임존 기준으로 해석해 내부 UTC로 변환; 기본값은 실행일 — 생략 시 실행 당일 1일만 조회), `--output`(xlsx 저장 경로 — xlsx는 항상 저장되며 미지정 시 `<지갑앞8자>_<시작일>_<종료일>.xlsx` 자동 생성. 시트 2장: '거래내역'(17컬럼 스펙) + '설명서'(컬럼·규칙 설명); `src/xlsx.rs`, rust_xlsxwriter 사용. 지갑명의자는 빈 칸, KRW가치는 `PriceBook` 일별 시세로 자동 계산 — 시세 없는 토큰(미상장·스캠)은 빈 칸)
+* `crates/pol-coin-tracer` — CLI 바이너리. Etherscan V2로 지갑의 일반 트랜잭션과 ERC-20 토큰 전송을 통합 조회(시간순 병합, `src/record.rs`의 `Record` enum). clap 기반 옵션: `--api-key`(env: `ETHERSCAN_API_KEY`), `--wallet`(env: `WALLET_ADDRESS`), `--tx`(타겟 트랜잭션 해시, 선택), `--chain`(이름 또는 체인 ID, 기본 mainnet. 실검증(2026-07): mainnet·polygon·arbitrum은 무료 API 플랜에서 동작하나 BSC·Base·Optimism은 유료 플랜 전용. 폴리곤 네이티브 심볼 POL은 Binance 상장(2024-09) 이전 날짜의 시세가 비므로 MATIC 별칭 폴백이 향후 과제), `--from`/`--to`(조회 날짜 범위 `YYYY-MM-DD`, 양끝 포함, `setting.toml` 타임존 기준으로 해석해 내부 UTC로 변환; 기본값은 실행일 — 생략 시 실행 당일 1일만 조회), `--output`(xlsx 저장 경로 — xlsx는 항상 저장되며 미지정 시 `<지갑앞8자>_<시작일>_<종료일>.xlsx` 자동 생성. 시트 2장: '거래내역'(17컬럼 스펙) + '설명서'(컬럼·규칙 설명); `src/xlsx.rs`, rust_xlsxwriter 사용. 지갑명의자는 빈 칸, KRW가치는 `PriceBook` 일별 시세로 자동 계산 — 시세 없는 토큰(미상장·스캠)은 빈 칸)
 
 # features
 * 모든 암호화폐와 이더리움 같은 네트워크의 토큰들도 모두 지원해야 함
