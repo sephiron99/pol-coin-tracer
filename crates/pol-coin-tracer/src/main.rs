@@ -1,33 +1,35 @@
-mod record;
+mod evm;
 mod xlsx;
 
-use alloy_chains::Chain;
-use alloy_primitives::{Address, TxHash};
 use chrono::{NaiveDate, TimeZone, Utc};
 use clap::Parser;
-use foundry_block_explorers::{Client, account::TokenQueryOption};
-use pol_coin_core::{settings::Settings, value_usd::PriceBook};
-use record::Record;
+use pol_coin_core::{
+    bitcoin::BitcoinAdapter,
+    provider::ChainAdapter,
+    record::{Direction, TransferRecord},
+    settings::Settings,
+    value_usd::PriceBook,
+};
 
 /// 암호화폐·토큰 거래 추적 CLI
 #[derive(Parser)]
 #[command(version, about)]
 struct Cli {
-    /// Etherscan API 키
+    /// Etherscan API 키 (EVM 체인 필수, bitcoin은 불필요)
     #[arg(short = 'k', long, env = "ETHERSCAN_API_KEY", hide_env_values = true)]
-    api_key: String,
+    api_key: Option<String>,
 
-    /// 기준지갑 주소
+    /// 기준지갑 주소 (지정한 체인의 주소 형식)
     #[arg(short = 'w', long, env = "WALLET_ADDRESS")]
-    wallet: Address,
+    wallet: String,
 
     /// 타겟 트랜잭션 해시 — 지정하면 해당 트랜잭션만 조회
     #[arg(short = 't', long = "tx")]
-    tx: Option<TxHash>,
+    tx: Option<String>,
 
-    /// 조회할 체인 (이름 또는 체인 ID, 예: mainnet, polygon, 137)
+    /// 조회할 체인: EVM 이름/체인 ID(mainnet, polygon, 137 …) 또는 bitcoin
     #[arg(short = 'c', long, default_value = "mainnet")]
-    chain: Chain,
+    chain: String,
 
     /// 조회 시작날짜 (포함; setting.toml의 timezone 기준. 기본: 실행일)
     #[arg(long, value_name = "YYYY-MM-DD")]
@@ -48,35 +50,40 @@ fn day_start_utc<Tz: TimeZone>(date: NaiveDate, tz: &Tz) -> Option<i64> {
     Some(tz.from_local_datetime(&midnight).earliest()?.timestamp())
 }
 
-/// KRW가치 계산용 시세 테이블 조회. 실패해도 내보내기는 계속하고 KRW만 빈 칸으로 둠
-async fn fetch_prices(selected: &[&Record], chain: Chain) -> PriceBook {
-    let native = chain
-        .named()
-        .and_then(|c| c.native_currency_symbol())
-        .unwrap_or("");
-    let mut symbols = std::collections::BTreeSet::new();
-    for r in selected {
-        match r {
-            Record::Normal(_) if !native.is_empty() => {
-                symbols.insert(native.to_string());
-            }
-            Record::Erc20(e) => {
-                symbols.insert(e.token_symbol.clone());
-            }
-            _ => {}
-        }
+/// 체인 어댑터 선택. bitcoin 외에는 EVM(Etherscan V2)으로 해석
+async fn fetch_records(cli: &Cli) -> Result<Vec<TransferRecord>, Box<dyn std::error::Error>> {
+    if matches!(cli.chain.to_ascii_lowercase().as_str(), "bitcoin" | "btc") {
+        BitcoinAdapter::new()?.fetch_transfers(&cli.wallet).await
+    } else {
+        let chain: alloy_chains::Chain = cli
+            .chain
+            .parse()
+            .map_err(|_| format!("알 수 없는 체인: {}", cli.chain))?;
+        let api_key = cli
+            .api_key
+            .clone()
+            .ok_or("EVM 체인 조회에는 --api-key(env: ETHERSCAN_API_KEY)가 필요합니다")?;
+        evm::EvmAdapter::new(chain, api_key)?
+            .fetch_transfers(&cli.wallet)
+            .await
     }
+}
 
-    let times: Vec<i64> = selected.iter().filter_map(|r| r.timestamp()).collect();
-    let (Some(&min), Some(&max)) = (times.iter().min(), times.iter().max()) else {
+/// KRW가치 계산용 시세 테이블 조회. 실패해도 내보내기는 계속하고 KRW만 빈 칸으로 둠
+async fn fetch_prices(selected: &[&TransferRecord]) -> PriceBook {
+    let symbols: Vec<String> = selected
+        .iter()
+        .filter(|r| !r.asset.is_empty())
+        .map(|r| r.asset.clone())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+
+    let times: Vec<_> = selected.iter().map(|r| r.time.date_naive()).collect();
+    let (Some(&from), Some(&to)) = (times.iter().min(), times.iter().max()) else {
         return PriceBook::default();
     };
-    let to_date = |ts| chrono::DateTime::from_timestamp(ts, 0).map(|dt| dt.date_naive());
-    let (Some(from), Some(to)) = (to_date(min), to_date(max)) else {
-        return PriceBook::default();
-    };
 
-    let symbols: Vec<String> = symbols.into_iter().collect();
     match PriceBook::fetch(&symbols, from, to).await {
         Ok(prices) => prices,
         Err(e) => {
@@ -105,34 +112,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .and_then(|next| day_start_utc(next, &tz))
         .ok_or("--to 날짜를 시각으로 변환할 수 없습니다")?;
 
-    let client = Client::new(cli.chain, cli.api_key)?;
-
-    let normals = client.get_transactions(&cli.wallet, None).await?;
-    let erc20s = client
-        .get_erc20_token_transfer_events(TokenQueryOption::ByAddress(cli.wallet), None)
-        .await?;
-
-    // 일반 트랜잭션과 ERC-20 전송을 시간순으로 병합.
-    // 같은 시각이면 안정 정렬 덕분에 일반 트랜잭션(수수료 행)이 토큰 전송보다 앞에 옴
-    let mut records: Vec<Record> = normals
-        .into_iter()
-        .map(Record::Normal)
-        .chain(erc20s.into_iter().map(Record::Erc20))
-        .collect();
-    records.sort_by_key(|r| r.timestamp().unwrap_or(i64::MIN));
-
+    let mut records = fetch_records(&cli).await?;
     records.retain(|r| {
-        let Some(ts) = r.timestamp() else { return false };
+        let ts = r.time.timestamp();
         ts >= from_ts && ts < to_ts
     });
 
-    // 최종 대상: 타겟 트랜잭션이 지정되면 그 해시의 레코드들만(일반+토큰 전송), 아니면 전체
-    let selected: Vec<_> = match cli.tx {
-        Some(target) => records.iter().filter(|r| r.hash() == Some(target)).collect(),
+    // 최종 대상: 타겟 트랜잭션이 지정되면 그 해시의 레코드들만(수수료 행+토큰 행), 아니면 전체
+    let selected: Vec<&TransferRecord> = match &cli.tx {
+        Some(target) => records
+            .iter()
+            .filter(|r| r.hash.eq_ignore_ascii_case(target))
+            .collect(),
         None => records.iter().collect(),
     };
 
-    match cli.tx {
+    match &cli.tx {
         Some(target) if selected.is_empty() => {
             println!("기준지갑 내역에 타겟 트랜잭션 {target} 이(가) 없음")
         }
@@ -142,26 +137,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         None => {
-            let erc20 = selected
+            let incoming = selected
                 .iter()
-                .filter(|r| matches!(r, Record::Erc20(_)))
+                .filter(|r| r.direction == Direction::In)
                 .count();
             println!(
-                "총 {}건 (일반 트랜잭션 {}건, ERC-20 전송 {}건)",
+                "총 {}건 (입금 {}건, 출금 {}건)",
                 selected.len(),
-                selected.len() - erc20,
-                erc20
+                incoming,
+                selected.len() - incoming
             );
         }
     }
 
     // xlsx는 항상 저장. 경로를 지정하지 않으면 지갑·조회기간으로 파일명 자동 생성
-    let path = cli.output.unwrap_or_else(|| {
-        let wallet = cli.wallet.to_string();
-        format!("{}_{from}_{to}.xlsx", &wallet[..10]).into()
+    let path = cli.output.clone().unwrap_or_else(|| {
+        let head = cli.wallet.get(..10).unwrap_or(&cli.wallet);
+        format!("{head}_{from}_{to}.xlsx").into()
     });
-    let prices = fetch_prices(&selected, cli.chain).await;
-    xlsx::write(&path, &selected, cli.wallet, cli.chain, tz, &prices)?;
+    let prices = fetch_prices(&selected).await;
+    xlsx::write(&path, &selected, &cli.wallet, tz, &prices)?;
     println!("{}건을 {}에 저장", selected.len(), path.display());
     Ok(())
 }

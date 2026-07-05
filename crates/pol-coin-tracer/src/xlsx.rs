@@ -2,17 +2,10 @@
 
 use std::path::Path;
 
-use alloy_chains::Chain;
-use alloy_primitives::{
-    Address,
-    utils::{format_ether, format_units},
-};
-use chrono::{DateTime, TimeZone, Utc};
 use chrono_tz::Tz;
+use pol_coin_core::record::{Direction, TransferRecord};
 use pol_coin_core::value_usd::PriceBook;
 use rust_xlsxwriter::{Format, Workbook};
-
-use crate::record::Record;
 
 /// 헤더 (CLAUDE.md 결과물 xlsx 예시와 동일 순서)
 const HEADERS: [&str; 17] = [
@@ -35,105 +28,13 @@ const HEADERS: [&str; 17] = [
     "비고",
 ];
 
-/// wei 표기를 사람이 읽는 코인 단위로. 소수점 뒤 불필요한 0 제거
-fn trim_ether(wei_formatted: String) -> String {
-    let s = wei_formatted.trim_end_matches('0').trim_end_matches('.');
-    if s.is_empty() { "0".into() } else { s.into() }
-}
-
-/// 내부 UTC 유닉스 초 → 표시 타임존의 (거래날짜, 거래시간)
-fn local_date_time(ts_str: &str, tz: Tz) -> (String, String) {
-    ts_str
-        .parse::<i64>()
-        .ok()
-        .and_then(|ts| Utc.timestamp_opt(ts, 0).single())
-        .map(|dt| {
-            let local = dt.with_timezone(&tz);
-            (
-                local.format("%Y-%m-%d").to_string(),
-                local.format("%H:%M:%S").to_string(),
-            )
-        })
-        .unwrap_or_default()
-}
-
-/// 레코드 하나 → 일련번호를 제외한 16개 셀.
-/// 지갑명의자·KRW가치는 아직 데이터 소스가 없어 빈 칸 (KRW는 가격 조회 구현 후 채움)
-fn cells(record: &Record, wallet: Address, coin: &str, chain_name: &str, tz: Tz) -> [String; 16] {
-    match record {
-        Record::Normal(tx) => {
-            let from = tx.from.value().copied();
-            let kind = if from == Some(wallet) { "출금" } else { "입금" };
-            let (date, time) = local_date_time(&tx.time_stamp, tz);
-            let fee = tx
-                .gas_price
-                .map(|p| trim_ether(format_ether(p * tx.gas_used)))
-                .unwrap_or_default();
-            let mut notes = Vec::new();
-            if tx.is_error != "0" {
-                notes.push("실패");
-            }
-            if tx.to.is_none() {
-                notes.push("컨트랙트 생성");
-            }
-            [
-                kind.to_string(),
-                wallet.to_string(),
-                String::new(), // 지갑명의자
-                from.map(|a| a.to_string()).unwrap_or_default(),
-                String::new(), // 출금한지갑명의자
-                tx.to.map(|a| a.to_string()).unwrap_or_default(),
-                String::new(), // 입금한지갑명의자
-                date,
-                time,
-                coin.to_string(),
-                trim_ether(format_ether(tx.value)),
-                String::new(), // KRW가치
-                chain_name.to_string(),
-                fee,
-                tx.hash.value().map(|h| h.to_string()).unwrap_or_default(),
-                notes.join(", "),
-            ]
-        }
-        Record::Erc20(ev) => {
-            let kind = if ev.from == wallet { "출금" } else { "입금" };
-            let (date, time) = local_date_time(&ev.time_stamp, tz);
-            let decimals: u8 = ev.token_decimal.parse().unwrap_or(18);
-            let amount = format_units(ev.value, decimals)
-                .map(trim_ether)
-                .unwrap_or_else(|_| ev.value.to_string());
-            [
-                kind.to_string(),
-                wallet.to_string(),
-                String::new(),
-                ev.from.to_string(),
-                String::new(),
-                ev.to.map(|a| a.to_string()).unwrap_or_default(),
-                String::new(),
-                date,
-                time,
-                ev.token_symbol.clone(),
-                amount,
-                String::new(),
-                chain_name.to_string(),
-                // Fee는 같은 해시의 일반 트랜잭션 행에 이미 기재되므로 중복 방지를 위해 빈 칸
-                String::new(),
-                ev.hash.to_string(),
-                format!("ERC-20({})", ev.contract_address),
-            ]
-        }
-    }
-}
-
-/// KRW가치 컬럼의 시트 상 위치 (0-based)
-const KRW_COL: u16 = 12;
-
-/// 레코드 목록을 xlsx로 저장. KRW가치는 시세 테이블에서 계산해 숫자 셀로 기재
+/// 레코드 목록을 xlsx로 저장.
+/// 셀 형식 규칙: 일련번호·수량·KRW가치·Fee는 숫자 셀, 나머지는 텍스트 셀, 값 없으면 빈 셀.
+/// 지갑명의자는 아직 데이터 소스가 없어 빈 칸
 pub fn write(
     path: &Path,
-    records: &[&Record],
-    wallet: Address,
-    chain: Chain,
+    records: &[&TransferRecord],
+    wallet: &str,
     tz: Tz,
     prices: &PriceBook,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -146,39 +47,39 @@ pub fn write(
         sheet.write_with_format(0, col as u16, *h, &bold)?;
     }
 
-    let coin = chain
-        .named()
-        .and_then(|c| c.native_currency_symbol())
-        .unwrap_or("");
-    let chain_name = chain.to_string();
-
-    // 재가공 편의를 위해 컬럼별 셀 형식을 단일화: 일련번호·수량·KRW가치·Fee는 숫자 셀,
-    // 나머지는 텍스트 셀. 값이 없으면 빈 셀로 남김 (cells() 배열 idx → 시트 col = idx+1)
-    const AMOUNT_IDX: usize = 10;
-    const FEE_IDX: usize = 13;
-
-    for (i, record) in records.iter().enumerate() {
+    for (i, r) in records.iter().enumerate() {
         let row = (i + 1) as u32;
-        sheet.write(row, 0, row)?; // 일련번호는 숫자 셀
-        let c = cells(record, wallet, coin, &chain_name, tz);
-        for (col, cell) in c.iter().enumerate() {
-            if col == AMOUNT_IDX || col == FEE_IDX {
-                if let Ok(v) = cell.parse::<f64>() {
-                    sheet.write_number(row, (col + 1) as u16, v)?;
-                }
-            } else {
-                sheet.write(row, (col + 1) as u16, cell.as_str())?;
-            }
-        }
+        let local = r.time.with_timezone(&tz);
+        let kind = match r.direction {
+            Direction::In => "입금",
+            Direction::Out => "출금",
+        };
 
-        // KRW가치 = 수량 × 그 UTC 날짜의 USD 시세 × USD/KRW 환율. 시세 없으면 빈 칸 유지
-        let symbol = &c[9];
-        if let (Ok(amount), Some(ts)) = (c[10].parse::<f64>(), record.timestamp()) {
-            if let Some(krw) = DateTime::from_timestamp(ts, 0)
-                .and_then(|dt| prices.krw_value(symbol, dt.date_naive(), amount))
-            {
-                sheet.write_number_with_format(row, KRW_COL, krw.round(), &krw_fmt)?;
-            }
+        sheet.write(row, 0, row)?; // 일련번호는 숫자 셀
+        sheet.write(row, 1, kind)?;
+        sheet.write(row, 2, wallet)?;
+        // 3·5·7: 지갑명의자 컬럼들 — 빈 칸
+        if let Some(from) = &r.from {
+            sheet.write(row, 4, from.as_str())?;
+        }
+        if let Some(to) = &r.to {
+            sheet.write(row, 6, to.as_str())?;
+        }
+        sheet.write(row, 8, local.format("%Y-%m-%d").to_string())?;
+        sheet.write(row, 9, local.format("%H:%M:%S").to_string())?;
+        sheet.write(row, 10, r.asset.as_str())?;
+        sheet.write_number(row, 11, r.amount)?;
+        // KRW가치 = 수량 × 그 UTC 날짜의 USD 시세 × USD/KRW 환율. 시세 없으면 빈 셀
+        if let Some(krw) = prices.krw_value(&r.asset, r.time.date_naive(), r.amount) {
+            sheet.write_number_with_format(row, 12, krw.round(), &krw_fmt)?;
+        }
+        sheet.write(row, 13, r.chain.as_str())?;
+        if let Some(fee) = r.fee {
+            sheet.write_number(row, 14, fee)?;
+        }
+        sheet.write(row, 15, r.hash.as_str())?;
+        if !r.note.is_empty() {
+            sheet.write(row, 16, r.note.as_str())?;
         }
     }
 
@@ -199,8 +100,9 @@ fn write_manual(workbook: &mut Workbook) -> Result<(), rust_xlsxwriter::XlsxErro
         ("개요", ""),
         (
             "거래내역 시트",
-            "기준지갑의 일반 트랜잭션과 ERC-20 토큰 전송을 시간순으로 병합한 내역. \
-             한 트랜잭션에서 여러 전송이 일어나면(스왑 등) 같은 tx hash의 행이 여러 개 생긴다",
+            "기준지갑의 전송 내역을 시간순으로 정리. EVM 체인은 일반 트랜잭션과 ERC-20 토큰 전송을 병합하며 \
+             한 트랜잭션에서 여러 전송이 일어나면(스왑 등) 같은 tx hash의 행이 여러 개 생긴다. \
+             비트코인은 트랜잭션별 순유입/순유출을 한 행으로 기록",
         ),
         ("", ""),
         ("컬럼 설명", ""),
@@ -209,7 +111,11 @@ fn write_manual(workbook: &mut Workbook) -> Result<(), rust_xlsxwriter::XlsxErro
         ("기준지갑주소", "조회 대상 지갑 주소"),
         ("지갑명의자", "기준지갑 명의자 — 아직 데이터 소스가 없어 빈 칸"),
         ("출금한지갑주소/명의자", "자산이 나간 지갑. 종류=출금이면 기준지갑의 정보가 들어감"),
-        ("입금한지갑주소/명의자", "자산이 들어온 지갑. 종류=입금이면 기준지갑의 정보가 들어감"),
+        (
+            "입금한지갑주소/명의자",
+            "자산이 들어온 지갑. 종류=입금이면 기준지갑의 정보가 들어감. \
+             비트코인은 수신처가 여럿일 수 있어 첫 주소만 기재하고 비고에 수신처 수를 남김",
+        ),
         (
             "거래날짜/거래시간",
             "setting.toml의 timezone 기준 표시 (기본 KST). 내부 처리는 UTC",
@@ -223,14 +129,14 @@ fn write_manual(workbook: &mut Workbook) -> Result<(), rust_xlsxwriter::XlsxErro
             "KRW가치",
             "수량 × 거래일(UTC) USD 종가 × 당일 USD/KRW 환율 (숫자). 시세 없는 토큰(미상장·스캠)은 빈 칸",
         ),
-        ("블록체인이름", "조회한 체인 (예: mainnet)"),
+        ("블록체인이름", "조회한 체인 (예: mainnet, polygon, bitcoin)"),
         (
             "Fee",
-            "가스비 = gas_price × gas_used, 네이티브 코인 단위 (숫자). \
-             같은 해시의 ERC-20 행은 중복 집계 방지를 위해 빈 칸",
+            "트랜잭션 수수료, 네이티브 코인 단위 (숫자). EVM 토큰 행은 같은 해시의 일반 행에 이미 있어 빈 칸, \
+             비트코인은 지갑이 부담한 출금 행에만 기재",
         ),
         ("tx hash", "트랜잭션 해시"),
-        ("비고", "실패 / 컨트랙트 생성 / ERC-20(토큰 컨트랙트 주소)"),
+        ("비고", "실패 / 컨트랙트 생성 / ERC-20(토큰 컨트랙트 주소) / 코인베이스·수신처 수(비트코인)"),
         ("", ""),
         ("산정·형식 규칙", ""),
         (
@@ -253,17 +159,4 @@ fn write_manual(workbook: &mut Workbook) -> Result<(), rust_xlsxwriter::XlsxErro
         }
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::trim_ether;
-
-    #[test]
-    fn trim_ether_removes_trailing_zeros() {
-        assert_eq!(trim_ether("0.000700000000000000".into()), "0.0007");
-        assert_eq!(trim_ether("5.000000000000000000".into()), "5");
-        assert_eq!(trim_ether("0.000000000000000000".into()), "0");
-        assert_eq!(trim_ether("1.050000000000000000".into()), "1.05");
-    }
 }
