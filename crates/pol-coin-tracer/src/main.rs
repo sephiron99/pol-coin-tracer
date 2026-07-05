@@ -3,7 +3,7 @@ mod xlsx;
 
 use alloy_chains::Chain;
 use alloy_primitives::{Address, TxHash};
-use chrono::{NaiveDate, TimeZone};
+use chrono::{NaiveDate, TimeZone, Utc};
 use clap::Parser;
 use foundry_block_explorers::{Client, account::TokenQueryOption};
 use pol_coin_core::{settings::Settings, value_usd::PriceBook};
@@ -29,11 +29,11 @@ struct Cli {
     #[arg(short = 'c', long, default_value = "mainnet")]
     chain: Chain,
 
-    /// 조회 시작날짜 (포함; setting.toml의 timezone 기준)
+    /// 조회 시작날짜 (포함; setting.toml의 timezone 기준. 기본: 실행일)
     #[arg(long, value_name = "YYYY-MM-DD")]
     from: Option<NaiveDate>,
 
-    /// 조회 종료날짜 (포함; setting.toml의 timezone 기준)
+    /// 조회 종료날짜 (포함; setting.toml의 timezone 기준. 기본: 실행일)
     #[arg(long, value_name = "YYYY-MM-DD")]
     to: Option<NaiveDate>,
 
@@ -90,26 +90,20 @@ async fn fetch_prices(selected: &[&Record], chain: Chain) -> PriceBook {
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
 
-    if let (Some(f), Some(t)) = (cli.from, cli.to) {
-        if f > t {
-            return Err(format!("--from({f})이 --to({t})보다 늦습니다").into());
-        }
-    }
-
-    // 날짜(표시 타임존) → 내부 UTC 경계. from은 그 날 00:00부터, to는 그 날 끝까지 포함
+    // 날짜(표시 타임존) → 내부 UTC 경계. from은 그 날 00:00부터, to는 그 날 끝까지 포함.
+    // 둘 다 생략하면 실행 당일 하루만 조회
     let tz = Settings::load("setting.toml")?.timezone;
-    let from_ts = cli
-        .from
-        .map(|d| day_start_utc(d, &tz).ok_or("--from 날짜를 시각으로 변환할 수 없습니다"))
-        .transpose()?;
-    let to_ts = cli
-        .to
-        .map(|d| {
-            d.succ_opt()
-                .and_then(|next| day_start_utc(next, &tz))
-                .ok_or("--to 날짜를 시각으로 변환할 수 없습니다")
-        })
-        .transpose()?;
+    let today = Utc::now().with_timezone(&tz).date_naive();
+    let from = cli.from.unwrap_or(today);
+    let to = cli.to.unwrap_or(today);
+    if from > to {
+        return Err(format!("--from({from})이 --to({to})보다 늦습니다").into());
+    }
+    let from_ts = day_start_utc(from, &tz).ok_or("--from 날짜를 시각으로 변환할 수 없습니다")?;
+    let to_ts = to
+        .succ_opt()
+        .and_then(|next| day_start_utc(next, &tz))
+        .ok_or("--to 날짜를 시각으로 변환할 수 없습니다")?;
 
     let client = Client::new(cli.chain, cli.api_key)?;
 
@@ -127,12 +121,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .collect();
     records.sort_by_key(|r| r.timestamp().unwrap_or(i64::MIN));
 
-    if from_ts.is_some() || to_ts.is_some() {
-        records.retain(|r| {
-            let Some(ts) = r.timestamp() else { return false };
-            from_ts.is_none_or(|f| ts >= f) && to_ts.is_none_or(|e| ts < e)
-        });
-    }
+    records.retain(|r| {
+        let Some(ts) = r.timestamp() else { return false };
+        ts >= from_ts && ts < to_ts
+    });
 
     // 최종 대상: 타겟 트랜잭션이 지정되면 그 해시의 레코드들만(일반+토큰 전송), 아니면 전체
     let selected: Vec<_> = match cli.tx {

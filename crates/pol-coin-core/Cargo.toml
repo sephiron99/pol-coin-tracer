@@ -12,10 +12,10 @@ edition = "2024"
 # eyre = "0.6"
 # ethers-etherscan = { git = "https://github.com/sephiron99/ethers-rs/" }
 # ethers-core = { git = "https://github.com/sephiron99/ethers-rs/" }
-chrono = { version = "0.4.38", features = ["serde"] }
-chrono-tz = { version = "0.10.0", features = ["serde"] }
+chrono = { version = "0.4.45", features = ["serde"] }
+chrono-tz = { version = "0.10.4", features = ["serde"] }
 reqwest = { version = "0.13", features = ["json"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-toml = "0.8"
+toml = "1.1"
 

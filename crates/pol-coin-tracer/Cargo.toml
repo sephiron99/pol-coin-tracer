@@ -9,7 +9,7 @@ alloy-chains = "0.2.34"
 alloy-primitives = "1.6"
 chrono = "0.4"
 chrono-tz = "0.10"
-clap = { version = "4.5", features = ["derive", "env"] }
+clap = { version = "4.6", features = ["derive", "env"] }
 foundry-block-explorers = "0.24.0"
 pol-coin-core = { path = "../pol-coin-core" }
 rust_xlsxwriter = "0.96.0"
