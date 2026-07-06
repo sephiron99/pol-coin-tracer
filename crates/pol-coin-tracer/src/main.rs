@@ -8,6 +8,7 @@ use pol_coin_core::{
     provider::ChainAdapter,
     record::{Direction, TransferRecord},
     settings::Settings,
+    solana::SolanaAdapter,
     value_usd::PriceBook,
 };
 
@@ -27,8 +28,8 @@ struct Cli {
     #[arg(short = 't', long = "tx")]
     tx: Option<String>,
 
-    /// 조회할 체인: EVM 이름/체인 ID(mainnet, polygon, 137 …) 또는 bitcoin.
-    /// 생략 시 주소 형식으로 추정 (0x…→mainnet, 1…/3…/bc1…→bitcoin)
+    /// 조회할 체인: EVM 이름/체인 ID(mainnet, polygon, 137 …), bitcoin, solana.
+    /// 생략 시 주소 형식으로 추정 (0x…→mainnet, 1…/3…/bc1…→bitcoin, base58 36자 이상→solana)
     #[arg(short = 'c', long)]
     chain: Option<String>,
 
@@ -51,20 +52,28 @@ fn day_start_utc<Tz: TimeZone>(date: NaiveDate, tz: &Tz) -> Option<i64> {
     Some(tz.from_local_datetime(&midnight).earliest()?.timestamp())
 }
 
-/// --chain 미지정 시 주소 형식으로 체인 추정.
-/// 비트코인 주소(1…/3… Base58, bc1… bech32)는 EVM 주소(0x+40hex)와 형식이 겹치지 않는다
+/// --chain 미지정 시 주소 형식으로 체인 추정. 형식이 서로 겹치지 않는 규칙만 사용:
+/// EVM은 0x+40hex, 비트코인 Base58은 25~35자(1…/3…)·bech32는 bc1…,
+/// 솔라나 pubkey는 Base58 36~44자(비트코인보다 길다)
 fn detect_chain(wallet: &str) -> &'static str {
     let is_base58 = |s: &str| {
         s.chars()
             .all(|c| c.is_ascii_alphanumeric() && !matches!(c, '0' | 'O' | 'I' | 'l'))
     };
-    let legacy = (wallet.starts_with('1') || wallet.starts_with('3'))
+    let btc_legacy = (wallet.starts_with('1') || wallet.starts_with('3'))
         && (25..=35).contains(&wallet.len())
         && is_base58(wallet);
-    let bech32 = wallet.starts_with("bc1")
+    let btc_bech32 = wallet.starts_with("bc1")
         && (14..=74).contains(&wallet.len())
         && wallet.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
-    if legacy || bech32 { "bitcoin" } else { "mainnet" }
+    let solana = (36..=44).contains(&wallet.len()) && is_base58(wallet);
+    if btc_legacy || btc_bech32 {
+        "bitcoin"
+    } else if solana {
+        "solana"
+    } else {
+        "mainnet"
+    }
 }
 
 /// 체인 어댑터 선택. bitcoin 외에는 EVM(Etherscan V2)으로 해석
@@ -80,6 +89,8 @@ async fn fetch_records(cli: &Cli) -> Result<Vec<TransferRecord>, Box<dyn std::er
 
     if matches!(chain_arg.to_ascii_lowercase().as_str(), "bitcoin" | "btc") {
         BitcoinAdapter::new()?.fetch_transfers(&cli.wallet).await
+    } else if matches!(chain_arg.to_ascii_lowercase().as_str(), "solana" | "sol") {
+        SolanaAdapter::new()?.fetch_transfers(&cli.wallet).await
     } else {
         let chain: alloy_chains::Chain = chain_arg
             .parse()
@@ -193,13 +204,17 @@ mod tests {
     #[test]
     fn detect_chain_from_address_format() {
         // EVM 주소 → mainnet
-        assert_eq!(detect_chain("0x8d28f9AFB2a80E23707Ad9a8c9C7b20A7f57CA8C"), "mainnet");
+        assert_eq!(detect_chain("0x1111111111111111111111111111111111111111"), "mainnet");
         // 비트코인: P2SH(3…), legacy(1…), bech32(bc1…)
         assert_eq!(detect_chain("35BpUGMm4Cod9dVWwdTJK1A4RDsCE3zTVC"), "bitcoin");
         assert_eq!(detect_chain("1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa"), "bitcoin");
         assert_eq!(detect_chain("bc1qrdjhf99fap7cpchhf72393ny6tket5tctp46w2"), "bitcoin");
+        // 솔라나 pubkey: Base58 36~44자
+        assert_eq!(detect_chain("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"), "solana");
         // 애매한 입력은 기존 기본값 mainnet 유지
         assert_eq!(detect_chain("hello"), "mainnet");
         assert_eq!(detect_chain("30OIl0000000000000000000000000000"), "mainnet"); // Base58 위반 문자
+        // EVM 42자는 솔라나 길이 범위(36~44)에 들지만 '0'이 Base58 위반이라 걸리지 않음
+        assert_eq!(detect_chain("0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045"), "mainnet");
     }
 }
