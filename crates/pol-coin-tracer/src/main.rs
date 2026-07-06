@@ -10,6 +10,7 @@ use pol_coin_core::{
     settings::Settings,
     solana::SolanaAdapter,
     value_usd::PriceBook,
+    xrp::XrpAdapter,
 };
 
 /// 암호화폐·토큰 거래 추적 CLI
@@ -28,8 +29,8 @@ struct Cli {
     #[arg(short = 't', long = "tx")]
     tx: Option<String>,
 
-    /// 조회할 체인: EVM 이름/체인 ID(mainnet, polygon, 137 …), bitcoin, solana.
-    /// 생략 시 주소 형식으로 추정 (0x…→mainnet, 1…/3…/bc1…→bitcoin, base58 36자 이상→solana)
+    /// 조회할 체인: EVM 이름/체인 ID(mainnet, polygon, 137 …), bitcoin, solana, xrp.
+    /// 생략 시 주소 형식으로 추정 (0x…→mainnet, 1…/3…/bc1…→bitcoin, r…→xrp, base58 36자 이상→solana)
     #[arg(short = 'c', long)]
     chain: Option<String>,
 
@@ -66,9 +67,12 @@ fn detect_chain(wallet: &str) -> &'static str {
     let btc_bech32 = wallet.starts_with("bc1")
         && (14..=74).contains(&wallet.len())
         && wallet.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
+    let xrp = wallet.starts_with('r') && (25..=35).contains(&wallet.len()) && is_base58(wallet);
     let solana = (36..=44).contains(&wallet.len()) && is_base58(wallet);
     if btc_legacy || btc_bech32 {
         "bitcoin"
+    } else if xrp {
+        "xrp"
     } else if solana {
         "solana"
     } else {
@@ -91,6 +95,8 @@ async fn fetch_records(cli: &Cli) -> Result<Vec<TransferRecord>, Box<dyn std::er
         BitcoinAdapter::new()?.fetch_transfers(&cli.wallet).await
     } else if matches!(chain_arg.to_ascii_lowercase().as_str(), "solana" | "sol") {
         SolanaAdapter::new()?.fetch_transfers(&cli.wallet).await
+    } else if matches!(chain_arg.to_ascii_lowercase().as_str(), "xrp" | "xrpl" | "ripple") {
+        XrpAdapter::new()?.fetch_transfers(&cli.wallet).await
     } else {
         let chain: alloy_chains::Chain = chain_arg
             .parse()
@@ -211,6 +217,8 @@ mod tests {
         assert_eq!(detect_chain("bc1qrdjhf99fap7cpchhf72393ny6tket5tctp46w2"), "bitcoin");
         // 솔라나 pubkey: Base58 36~44자
         assert_eq!(detect_chain("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"), "solana");
+        // XRP 클래식 주소: r 시작 Base58 25~35자
+        assert_eq!(detect_chain("rN7n7otQDd6FczFgLdSqtcsAUxDkw6fzRH"), "xrp");
         // 애매한 입력은 기존 기본값 mainnet 유지
         assert_eq!(detect_chain("hello"), "mainnet");
         assert_eq!(detect_chain("30OIl0000000000000000000000000000"), "mainnet"); // Base58 위반 문자
