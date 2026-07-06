@@ -6,7 +6,7 @@ use clap::Parser;
 use pol_coin_core::{
     bitcoin::BitcoinAdapter,
     provider::ChainAdapter,
-    record::{Direction, TransferRecord},
+    record::{Direction, TransferRecord, annotate_swaps},
     settings::Settings,
     solana::SolanaAdapter,
     value_usd::PriceBook,
@@ -155,6 +155,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .ok_or("--to 날짜를 시각으로 변환할 수 없습니다")?;
 
     let mut records = fetch_records(&cli).await?;
+    annotate_swaps(&mut records);
     records.retain(|r| {
         let ts = r.time.timestamp();
         ts >= from_ts && ts < to_ts

@@ -23,7 +23,7 @@ Rust cargo workspace (edition 2024).
   * `value.rs` — `CoinKind`, 시점별 가치 (`ValueOnTime`(USD, 내부 계산용), `KrwOnTime`, `CoinValue`)
   * `settings.rs` — `setting.toml` 로더 (`timezone` 설정, 기본 KST)
   * `value_usd.rs` — `PriceBook`: 일별 USD 시세(Binance 공개 일봉, USDT 마켓 근사 — 키 불필요)와 USD/KRW 환율(Frankfurter/ECB) 조회, KRW 환산. UTC 날짜 기준 일 단위 종가 근사
-  * `record.rs` — 체인 중립 `TransferRecord`/`Direction`: 모든 체인 어댑터의 공통 출력 형식
+  * `record.rs` — 체인 중립 `TransferRecord`/`Direction`: 모든 체인 어댑터의 공통 출력 형식. `annotate_swaps`: 같은 해시 안에 순유출·순유입 자산이 공존하면 모든 행 비고에 `스왑(A→B)` 표기 (자산별 순액 기준이라 더스트 환불에 안전, 수수료 전용 행은 판정 제외)
   * `provider.rs` — `ChainAdapter` trait: 지갑 주소 → 중립 레코드 목록(시간 오름차순). 어댑터가 방향(입금/출금)까지 판정해 반환
   * `bitcoin.rs` — 비트코인 어댑터: mempool.space Esplora API(키 불필요), UTXO 입출력을 지갑 기준 합산해 트랜잭션당 순유입/순유출 한 행, 출금 행에 수수료 분리. 페이지네이션 상한 1000건
   * `solana.rs` — 솔라나 어댑터: 공식 JSON-RPC(키 불필요, `SOLANA_RPC_URL`로 교체 가능). SOL은 pre/post 잔액 델타(수수료 지불자면 분리), SPL 토큰은 mint별 델타. 심볼은 주요 mint(USDC/USDT/wSOL)만 내장 매핑, 그 외 mint 축약 표기·KRW 빈 칸. 상대방 주소 미기재(명령어 파싱 없이 특정 곤란), 상한 200건
