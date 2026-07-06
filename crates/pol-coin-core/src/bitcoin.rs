@@ -32,16 +32,21 @@ impl ChainAdapter for BitcoinAdapter {
         // 페이지네이션: /address/{addr}/txs → 최신 25건, 다음 페이지는 /txs/chain/{마지막 txid}
         let mut txs: Vec<EsploraTx> = Vec::new();
         let mut last_txid: Option<String> = None;
-        for _ in 0..MAX_PAGES {
+        for page_idx in 0..MAX_PAGES {
+            // 공개 API 예의: 페이지 사이 지연, 429(요청 과다)면 잠시 대기 후 1회 재시도
+            if page_idx > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            }
             let url = match &last_txid {
                 None => format!("{API_BASE}/address/{wallet}/txs"),
                 Some(txid) => format!("{API_BASE}/address/{wallet}/txs/chain/{txid}"),
             };
-            let page: Vec<EsploraTx> = self
-                .client
-                .get(&url)
-                .send()
-                .await?
+            let mut resp = self.client.get(&url).send().await?;
+            if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                resp = self.client.get(&url).send().await?;
+            }
+            let page: Vec<EsploraTx> = resp
                 .error_for_status()
                 .map_err(|e| format!("mempool.space 조회 실패(주소 형식 확인): {e}"))?
                 .json()
@@ -52,6 +57,12 @@ impl ChainAdapter for BitcoinAdapter {
             txs.extend(page);
             if page_len < 25 {
                 break;
+            }
+            if page_idx == MAX_PAGES - 1 {
+                eprintln!(
+                    "경고: 트랜잭션이 많아 최신 {}건까지만 조회했습니다",
+                    txs.len()
+                );
             }
         }
 
