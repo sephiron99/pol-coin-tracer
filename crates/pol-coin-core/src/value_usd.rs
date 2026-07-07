@@ -39,6 +39,31 @@ impl PriceBook {
         Ok(book)
     }
 
+    /// 레코드 목록에 필요한 시세만 모아서 조회 (심볼 집합 + 날짜 범위).
+    /// 실패해도 호출 측이 계속 진행할 수 있게 경고만 출력하고 빈 테이블 반환
+    pub async fn for_records(records: &[&crate::record::TransferRecord]) -> Self {
+        let symbols: Vec<String> = records
+            .iter()
+            .filter(|r| !r.asset.is_empty())
+            .map(|r| r.asset.clone())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+
+        let dates: Vec<_> = records.iter().map(|r| r.time.date_naive()).collect();
+        let (Some(&from), Some(&to)) = (dates.iter().min(), dates.iter().max()) else {
+            return Self::default();
+        };
+
+        match Self::fetch(&symbols, from, to).await {
+            Ok(prices) => prices,
+            Err(e) => {
+                eprintln!("경고: 시세 조회 실패({e}) — KRW가치는 빈 칸으로 둠");
+                Self::default()
+            }
+        }
+    }
+
     /// 해당 UTC 날짜의 KRW 환산 가치 (수량 × USD 시세 × 환율). 시세가 없으면 None
     pub fn krw_value(&self, symbol: &str, date: NaiveDate, amount: f64) -> Option<f64> {
         let usd = self.usd.get(&(symbol.to_string(), date))?;

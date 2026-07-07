@@ -1,23 +1,18 @@
-mod evm;
-mod xlsx;
-
-use chrono::{NaiveDate, TimeZone, Utc};
+use chrono::{NaiveDate, Utc};
 use clap::Parser;
 use pol_coin_core::{
-    bitcoin::BitcoinAdapter,
-    provider::ChainAdapter,
+    provider::{ChainAdapter, detect_chain, make_adapter},
     record::{Direction, TransferRecord, annotate_swaps},
-    settings::Settings,
-    solana::SolanaAdapter,
+    settings::{Settings, day_start_utc},
     value_usd::PriceBook,
-    xrp::XrpAdapter,
+    xlsx,
 };
 
 /// 암호화폐·토큰 거래 추적 CLI
 #[derive(Parser)]
 #[command(version, about)]
 struct Cli {
-    /// Etherscan API 키 (EVM 체인 필수, bitcoin은 불필요)
+    /// Etherscan API 키 (EVM 체인 필수, bitcoin·solana·xrp는 불필요)
     #[arg(short = 'k', long, env = "ETHERSCAN_API_KEY", hide_env_values = true)]
     api_key: Option<String>,
 
@@ -47,94 +42,6 @@ struct Cli {
     output: Option<std::path::PathBuf>,
 }
 
-/// 해당 타임존의 그 날짜 00:00을 UTC 유닉스 초로 변환
-fn day_start_utc<Tz: TimeZone>(date: NaiveDate, tz: &Tz) -> Option<i64> {
-    let midnight = date.and_hms_opt(0, 0, 0)?;
-    Some(tz.from_local_datetime(&midnight).earliest()?.timestamp())
-}
-
-/// --chain 미지정 시 주소 형식으로 체인 추정. 형식이 서로 겹치지 않는 규칙만 사용:
-/// EVM은 0x+40hex, 비트코인 Base58은 25~35자(1…/3…)·bech32는 bc1…,
-/// 솔라나 pubkey는 Base58 36~44자(비트코인보다 길다)
-fn detect_chain(wallet: &str) -> &'static str {
-    let is_base58 = |s: &str| {
-        s.chars()
-            .all(|c| c.is_ascii_alphanumeric() && !matches!(c, '0' | 'O' | 'I' | 'l'))
-    };
-    let btc_legacy = (wallet.starts_with('1') || wallet.starts_with('3'))
-        && (25..=35).contains(&wallet.len())
-        && is_base58(wallet);
-    let btc_bech32 = wallet.starts_with("bc1")
-        && (14..=74).contains(&wallet.len())
-        && wallet.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
-    let xrp = wallet.starts_with('r') && (25..=35).contains(&wallet.len()) && is_base58(wallet);
-    let solana = (36..=44).contains(&wallet.len()) && is_base58(wallet);
-    if btc_legacy || btc_bech32 {
-        "bitcoin"
-    } else if xrp {
-        "xrp"
-    } else if solana {
-        "solana"
-    } else {
-        "mainnet"
-    }
-}
-
-/// 체인 어댑터 선택. bitcoin 외에는 EVM(Etherscan V2)으로 해석
-async fn fetch_records(cli: &Cli) -> Result<Vec<TransferRecord>, Box<dyn std::error::Error>> {
-    let chain_arg = match &cli.chain {
-        Some(chain) => chain.clone(),
-        None => {
-            let detected = detect_chain(&cli.wallet);
-            eprintln!("체인 미지정 — 주소 형식으로 {detected} 추정");
-            detected.to_string()
-        }
-    };
-
-    if matches!(chain_arg.to_ascii_lowercase().as_str(), "bitcoin" | "btc") {
-        BitcoinAdapter::new()?.fetch_transfers(&cli.wallet).await
-    } else if matches!(chain_arg.to_ascii_lowercase().as_str(), "solana" | "sol") {
-        SolanaAdapter::new()?.fetch_transfers(&cli.wallet).await
-    } else if matches!(chain_arg.to_ascii_lowercase().as_str(), "xrp" | "xrpl" | "ripple") {
-        XrpAdapter::new()?.fetch_transfers(&cli.wallet).await
-    } else {
-        let chain: alloy_chains::Chain = chain_arg
-            .parse()
-            .map_err(|_| format!("알 수 없는 체인: {chain_arg}"))?;
-        let api_key = cli
-            .api_key
-            .clone()
-            .ok_or("EVM 체인 조회에는 --api-key(env: ETHERSCAN_API_KEY)가 필요합니다")?;
-        evm::EvmAdapter::new(chain, api_key)?
-            .fetch_transfers(&cli.wallet)
-            .await
-    }
-}
-
-/// KRW가치 계산용 시세 테이블 조회. 실패해도 내보내기는 계속하고 KRW만 빈 칸으로 둠
-async fn fetch_prices(selected: &[&TransferRecord]) -> PriceBook {
-    let symbols: Vec<String> = selected
-        .iter()
-        .filter(|r| !r.asset.is_empty())
-        .map(|r| r.asset.clone())
-        .collect::<std::collections::BTreeSet<_>>()
-        .into_iter()
-        .collect();
-
-    let times: Vec<_> = selected.iter().map(|r| r.time.date_naive()).collect();
-    let (Some(&from), Some(&to)) = (times.iter().min(), times.iter().max()) else {
-        return PriceBook::default();
-    };
-
-    match PriceBook::fetch(&symbols, from, to).await {
-        Ok(prices) => prices,
-        Err(e) => {
-            eprintln!("경고: 시세 조회 실패({e}) — KRW가치는 빈 칸으로 둠");
-            PriceBook::default()
-        }
-    }
-}
-
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
@@ -154,7 +61,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .and_then(|next| day_start_utc(next, &tz))
         .ok_or("--to 날짜를 시각으로 변환할 수 없습니다")?;
 
-    let mut records = fetch_records(&cli).await?;
+    let chain_arg = match &cli.chain {
+        Some(chain) => chain.clone(),
+        None => {
+            let detected = detect_chain(&cli.wallet);
+            eprintln!("체인 미지정 — 주소 형식으로 {detected} 추정");
+            detected.to_string()
+        }
+    };
+    let adapter = make_adapter(&chain_arg, cli.api_key.clone())?;
+    let mut records = adapter
+        .fetch_transfers_between(&cli.wallet, from_ts, to_ts)
+        .await?;
     annotate_swaps(&mut records);
     records.retain(|r| {
         let ts = r.time.timestamp();
@@ -198,32 +116,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let head = cli.wallet.get(..10).unwrap_or(&cli.wallet);
         format!("{head}_{from}_{to}.xlsx").into()
     });
-    let prices = fetch_prices(&selected).await;
+    let prices = PriceBook::for_records(&selected).await;
     xlsx::write(&path, &selected, &cli.wallet, tz, &prices)?;
     println!("{}건을 {}에 저장", selected.len(), path.display());
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::detect_chain;
-
-    #[test]
-    fn detect_chain_from_address_format() {
-        // EVM 주소 → mainnet
-        assert_eq!(detect_chain("0x1111111111111111111111111111111111111111"), "mainnet");
-        // 비트코인: P2SH(3…), legacy(1…), bech32(bc1…)
-        assert_eq!(detect_chain("35BpUGMm4Cod9dVWwdTJK1A4RDsCE3zTVC"), "bitcoin");
-        assert_eq!(detect_chain("1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa"), "bitcoin");
-        assert_eq!(detect_chain("bc1qrdjhf99fap7cpchhf72393ny6tket5tctp46w2"), "bitcoin");
-        // 솔라나 pubkey: Base58 36~44자
-        assert_eq!(detect_chain("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"), "solana");
-        // XRP 클래식 주소: r 시작 Base58 25~35자
-        assert_eq!(detect_chain("rN7n7otQDd6FczFgLdSqtcsAUxDkw6fzRH"), "xrp");
-        // 애매한 입력은 기존 기본값 mainnet 유지
-        assert_eq!(detect_chain("hello"), "mainnet");
-        assert_eq!(detect_chain("30OIl0000000000000000000000000000"), "mainnet"); // Base58 위반 문자
-        // EVM 42자는 솔라나 길이 범위(36~44)에 들지만 '0'이 Base58 위반이라 걸리지 않음
-        assert_eq!(detect_chain("0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045"), "mainnet");
-    }
 }

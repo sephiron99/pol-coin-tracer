@@ -1,11 +1,15 @@
 //! 조회 결과를 CLAUDE.md 결과물 스펙(17컬럼)의 xlsx 파일로 출력
+//!
+//! 진입점 두 개: `write`(거래내역 — 일련번호 숫자 1..n), `write_trace`(자금추적 트리 —
+//! 일련번호가 계층 텍스트 "0", "1", "1-1" …로, 셀 형식 규칙의 명시적 예외)
 
 use std::path::Path;
 
 use chrono_tz::Tz;
-use pol_coin_core::record::{Direction, TransferRecord};
-use pol_coin_core::value_usd::PriceBook;
-use rust_xlsxwriter::{Format, Workbook};
+use rust_xlsxwriter::{Format, Workbook, Worksheet, XlsxError};
+
+use crate::record::{Direction, TransferRecord};
+use crate::value_usd::PriceBook;
 
 /// 헤더 (CLAUDE.md 결과물 xlsx 예시와 동일 순서)
 const HEADERS: [&str; 17] = [
@@ -28,9 +32,61 @@ const HEADERS: [&str; 17] = [
     "비고",
 ];
 
-/// 레코드 목록을 xlsx로 저장.
-/// 셀 형식 규칙: 일련번호·수량·KRW가치·Fee는 숫자 셀, 나머지는 텍스트 셀, 값 없으면 빈 셀.
+fn write_headers(sheet: &mut Worksheet) -> Result<(), XlsxError> {
+    let bold = Format::new().set_bold();
+    for (col, h) in HEADERS.iter().enumerate() {
+        sheet.write_with_format(0, col as u16, *h, &bold)?;
+    }
+    Ok(())
+}
+
+/// 일련번호(0번 컬럼)를 제외한 16개 컬럼 기록.
+/// 셀 형식 규칙: 수량·KRW가치·Fee는 숫자 셀, 나머지는 텍스트 셀, 값 없으면 빈 셀.
 /// 지갑명의자는 아직 데이터 소스가 없어 빈 칸
+fn write_record_cells(
+    sheet: &mut Worksheet,
+    row: u32,
+    r: &TransferRecord,
+    base_wallet: &str,
+    tz: Tz,
+    prices: &PriceBook,
+    krw_fmt: &Format,
+) -> Result<(), XlsxError> {
+    let local = r.time.with_timezone(&tz);
+    let kind = match r.direction {
+        Direction::In => "입금",
+        Direction::Out => "출금",
+    };
+
+    sheet.write(row, 1, kind)?;
+    sheet.write(row, 2, base_wallet)?;
+    // 3·5·7: 지갑명의자 컬럼들 — 빈 칸
+    if let Some(from) = &r.from {
+        sheet.write(row, 4, from.as_str())?;
+    }
+    if let Some(to) = &r.to {
+        sheet.write(row, 6, to.as_str())?;
+    }
+    sheet.write(row, 8, local.format("%Y-%m-%d").to_string())?;
+    sheet.write(row, 9, local.format("%H:%M:%S").to_string())?;
+    sheet.write(row, 10, r.asset.as_str())?;
+    sheet.write_number(row, 11, r.amount)?;
+    // KRW가치 = 수량 × 그 UTC 날짜의 USD 시세 × USD/KRW 환율. 시세 없으면 빈 셀
+    if let Some(krw) = prices.krw_value(&r.asset, r.time.date_naive(), r.amount) {
+        sheet.write_number_with_format(row, 12, krw.round(), krw_fmt)?;
+    }
+    sheet.write(row, 13, r.chain.as_str())?;
+    if let Some(fee) = r.fee {
+        sheet.write_number(row, 14, fee)?;
+    }
+    sheet.write(row, 15, r.hash.as_str())?;
+    if !r.note.is_empty() {
+        sheet.write(row, 16, r.note.as_str())?;
+    }
+    Ok(())
+}
+
+/// 거래내역 시트: 일련번호는 숫자 셀 1..n
 pub fn write(
     path: &Path,
     records: &[&TransferRecord],
@@ -40,47 +96,48 @@ pub fn write(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut workbook = Workbook::new();
     let sheet = workbook.add_worksheet().set_name("거래내역")?;
-    let bold = Format::new().set_bold();
+    write_headers(sheet)?;
     let krw_fmt = Format::new().set_num_format("#,##0");
-
-    for (col, h) in HEADERS.iter().enumerate() {
-        sheet.write_with_format(0, col as u16, *h, &bold)?;
-    }
 
     for (i, r) in records.iter().enumerate() {
         let row = (i + 1) as u32;
-        let local = r.time.with_timezone(&tz);
-        let kind = match r.direction {
-            Direction::In => "입금",
-            Direction::Out => "출금",
-        };
-
         sheet.write(row, 0, row)?; // 일련번호는 숫자 셀
-        sheet.write(row, 1, kind)?;
-        sheet.write(row, 2, wallet)?;
-        // 3·5·7: 지갑명의자 컬럼들 — 빈 칸
-        if let Some(from) = &r.from {
-            sheet.write(row, 4, from.as_str())?;
-        }
-        if let Some(to) = &r.to {
-            sheet.write(row, 6, to.as_str())?;
-        }
-        sheet.write(row, 8, local.format("%Y-%m-%d").to_string())?;
-        sheet.write(row, 9, local.format("%H:%M:%S").to_string())?;
-        sheet.write(row, 10, r.asset.as_str())?;
-        sheet.write_number(row, 11, r.amount)?;
-        // KRW가치 = 수량 × 그 UTC 날짜의 USD 시세 × USD/KRW 환율. 시세 없으면 빈 셀
-        if let Some(krw) = prices.krw_value(&r.asset, r.time.date_naive(), r.amount) {
-            sheet.write_number_with_format(row, 12, krw.round(), &krw_fmt)?;
-        }
-        sheet.write(row, 13, r.chain.as_str())?;
-        if let Some(fee) = r.fee {
-            sheet.write_number(row, 14, fee)?;
-        }
-        sheet.write(row, 15, r.hash.as_str())?;
-        if !r.note.is_empty() {
-            sheet.write(row, 16, r.note.as_str())?;
-        }
+        write_record_cells(sheet, row, r, wallet, tz, prices, &krw_fmt)?;
+    }
+
+    write_manual(&mut workbook)?;
+    workbook.save(path)?;
+    Ok(())
+}
+
+/// 자금추적 트리 시트: 일련번호가 계층 텍스트("0", "1", "1-1" …).
+/// 첫 행(0)은 추적 루트 식별용 — 각 edge 행의 기준지갑주소에는 그 전송의 부모지갑이 들어감
+pub fn write_trace(
+    path: &Path,
+    root_wallet: &str,
+    asset: &str,
+    chain: &str,
+    rows: &[(String, TransferRecord)],
+    tz: Tz,
+    prices: &PriceBook,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut workbook = Workbook::new();
+    let sheet = workbook.add_worksheet().set_name("자금추적")?;
+    write_headers(sheet)?;
+    let krw_fmt = Format::new().set_num_format("#,##0");
+
+    // 루트 행: 추적 시작점 식별 (수량·시각 등은 빈 칸)
+    sheet.write(1, 0, "0")?;
+    sheet.write(1, 2, root_wallet)?;
+    sheet.write(1, 10, asset)?;
+    sheet.write(1, 13, chain)?;
+    sheet.write(1, 16, "추적 루트")?;
+
+    for (i, (id, r)) in rows.iter().enumerate() {
+        let row = (i + 2) as u32; // 헤더 + 루트 행 다음부터
+        sheet.write(row, 0, id.as_str())?; // 계층 일련번호는 텍스트 셀
+        let parent = r.from.as_deref().unwrap_or("");
+        write_record_cells(sheet, row, r, parent, tz, prices, &krw_fmt)?;
     }
 
     write_manual(&mut workbook)?;
@@ -89,7 +146,7 @@ pub fn write(
 }
 
 /// '설명서' 시트: 컬럼 의미·기재 규칙·시세 산정 방식
-fn write_manual(workbook: &mut Workbook) -> Result<(), rust_xlsxwriter::XlsxError> {
+fn write_manual(workbook: &mut Workbook) -> Result<(), XlsxError> {
     let sheet = workbook.add_worksheet().set_name("설명서")?;
     let bold = Format::new().set_bold();
     sheet.set_column_width(0, 22)?;
@@ -104,11 +161,19 @@ fn write_manual(workbook: &mut Workbook) -> Result<(), rust_xlsxwriter::XlsxErro
              한 트랜잭션에서 여러 전송이 일어나면(스왑 등) 같은 tx hash의 행이 여러 개 생긴다. \
              비트코인은 트랜잭션별 순유입/순유출을 한 행으로 기록",
         ),
+        (
+            "자금추적 시트",
+            "특정 자산이 루트 지갑에서 나가 분산되는 경로의 트리. 각 행은 부모지갑→자식지갑 전송 하나이며 \
+             일련번호가 계층 구조를 나타냄 (루트 0, 직후자식 1·2·3…, 1의 자식 1-1·1-2…)",
+        ),
         ("", ""),
         ("컬럼 설명", ""),
-        ("일련번호", "행 번호 (숫자)"),
+        (
+            "일련번호",
+            "거래내역: 행 번호(숫자). 자금추적: 계층 번호(텍스트) — 셀 형식 규칙의 예외",
+        ),
         ("종류(입금 or 출금)", "기준지갑이 보낸 쪽이면 출금, 받은 쪽이면 입금"),
-        ("기준지갑주소", "조회 대상 지갑 주소"),
+        ("기준지갑주소", "조회 대상 지갑 주소 (자금추적에서는 해당 전송의 부모지갑)"),
         ("지갑명의자", "기준지갑 명의자 — 아직 데이터 소스가 없어 빈 칸"),
         ("출금한지갑주소/명의자", "자산이 나간 지갑. 종류=출금이면 기준지갑의 정보가 들어감"),
         (
@@ -140,7 +205,7 @@ fn write_manual(workbook: &mut Workbook) -> Result<(), rust_xlsxwriter::XlsxErro
             "비고",
             "스왑(A→B): 같은 해시 안에 순유출·순유입 자산이 공존하면 자동 표기 / 실패 / 컨트랙트 생성 / \
              토큰 식별자: ERC-20(컨트랙트)·SPL(민트)·IOU(발행자) / 코인베이스·수신처 수(비트코인) / \
-             유형(XRP의 Payment 외 트랜잭션)",
+             유형(XRP의 Payment 외 트랜잭션) / 자금추적: 외 N건 생략·기추적 지갑",
         ),
         ("", ""),
         ("산정·형식 규칙", ""),
@@ -151,7 +216,8 @@ fn write_manual(workbook: &mut Workbook) -> Result<(), rust_xlsxwriter::XlsxErro
         ),
         (
             "셀 형식",
-            "일련번호·수량·KRW가치·Fee는 숫자 셀, 나머지는 텍스트 셀. 값이 없으면 빈 셀 — 한 컬럼에 형식을 섞지 않음",
+            "일련번호·수량·KRW가치·Fee는 숫자 셀, 나머지는 텍스트 셀. 값이 없으면 빈 셀 — 한 컬럼에 \
+             형식을 섞지 않음. 예외: 자금추적 시트의 일련번호는 계층 번호라 텍스트 셀",
         ),
     ];
     for (row, (name, desc)) in rows.iter().enumerate() {

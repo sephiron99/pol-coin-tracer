@@ -1,4 +1,5 @@
 pub mod bitcoin;
+pub mod evm;
 mod link;
 pub mod provider;
 pub mod record;
@@ -6,4 +7,5 @@ pub mod settings;
 pub mod solana;
 mod value;
 pub mod value_usd;
+pub mod xlsx;
 pub mod xrp;

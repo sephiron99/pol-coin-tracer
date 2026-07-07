@@ -1,7 +1,14 @@
-//! setting.toml 로더. 현재는 표시용 타임존만 담당
+//! setting.toml 로더와 표시 타임존 관련 시간 유틸
 
+use chrono::{NaiveDate, TimeZone};
 use chrono_tz::Tz;
 use serde::Deserialize;
+
+/// 해당 타임존의 그 날짜 00:00을 UTC 유닉스 초로 변환
+pub fn day_start_utc<T: TimeZone>(date: NaiveDate, tz: &T) -> Option<i64> {
+    let midnight = date.and_hms_opt(0, 0, 0)?;
+    Some(tz.from_local_datetime(&midnight).earliest()?.timestamp())
+}
 
 /// 기본 표시 타임존: KST
 const DEFAULT_TZ: Tz = Tz::Asia__Seoul;

@@ -1,0 +1,11 @@
+[package]
+name = "pol-coin-tracker"
+version = "0.0.1"
+authors = [ "sephiron <sephiron@hanmail.net>" ]
+edition = "2024"
+
+[dependencies]
+chrono = "0.4"
+clap = { version = "4.6", features = ["derive", "env"] }
+pol-coin-core = { path = "../pol-coin-core" }
+tokio = { version = "1.52.3", features = ["macros", "rt-multi-thread"] }

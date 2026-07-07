@@ -2024,9 +2024,13 @@ checksum = "19f132c84eca552bf34cab8ec81f1c1dcc229b811638f9d283dceabe58c5569e"
 name = "pol-coin-core"
 version = "0.0.1"
 dependencies = [
+ "alloy-chains",
+ "alloy-primitives",
  "chrono",
  "chrono-tz",
+ "foundry-block-explorers",
  "reqwest",
+ "rust_xlsxwriter",
  "serde",
  "serde_json",
  "tokio",
@@ -2037,14 +2041,19 @@ dependencies = [
 name = "pol-coin-tracer"
 version = "0.0.1"
 dependencies = [
- "alloy-chains",
- "alloy-primitives",
  "chrono",
- "chrono-tz",
  "clap",
- "foundry-block-explorers",
  "pol-coin-core",
- "rust_xlsxwriter",
+ "tokio",
+]
+
+[[package]]
+name = "pol-coin-tracker"
+version = "0.0.1"
+dependencies = [
+ "chrono",
+ "clap",
+ "pol-coin-core",
  "tokio",
 ]
 

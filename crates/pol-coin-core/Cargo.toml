@@ -5,6 +5,10 @@ authors = [ "sephiron <sephiron@hanmail.net>" ]
 edition = "2024"
 
 [dependencies]
+alloy-chains = "0.2.34"
+alloy-primitives = "1.6"
+foundry-block-explorers = "0.24.0"
+rust_xlsxwriter = "0.96.0"
 # ethers = { git = "https://github.com/sephiron99/ethers-rs/" }
 # # Ethers' async features rely upon the Tokio async runtime.
 # tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

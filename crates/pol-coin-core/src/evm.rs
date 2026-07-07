@@ -8,14 +8,19 @@ use alloy_primitives::{
 use chrono::{DateTime, Utc};
 use foundry_block_explorers::{
     Client,
-    account::{ERC20TokenTransferEvent, NormalTransaction, TokenQueryOption},
+    account::{ERC20TokenTransferEvent, NormalTransaction, TokenQueryOption, TxListParams},
 };
-use pol_coin_core::provider::{ChainAdapter, Error};
-use pol_coin_core::record::{Direction, TransferRecord};
+use crate::provider::{ChainAdapter, Error};
+use crate::record::{Direction, TransferRecord};
 
 pub struct EvmAdapter {
     client: Client,
     chain: Chain,
+}
+
+/// Etherscan 무료 플랜 호출 제한(3/s) 대응 — 연속 호출 사이 간격
+async fn pace() {
+    tokio::time::sleep(std::time::Duration::from_millis(350)).await;
 }
 
 impl EvmAdapter {
@@ -27,16 +32,37 @@ impl EvmAdapter {
     }
 }
 
-impl ChainAdapter for EvmAdapter {
-    async fn fetch_transfers(&self, wallet: &str) -> Result<Vec<TransferRecord>, Error> {
+impl EvmAdapter {
+    /// 타임스탬프 → 블록 범위. 해석 실패 시 전체 범위로 폴백 (안전한 상위집합)
+    async fn block_range(&self, from_ts: i64, to_ts: i64) -> (u64, u64) {
+        let block_at = |ts: i64, closest: &'static str| async move {
+            self.client
+                .get_block_by_timestamp(ts.max(0) as u64, closest)
+                .await
+                .ok()
+                .and_then(|b| b.block_number.as_number())
+                .map(|n| n.to::<u64>())
+        };
+        let start = block_at(from_ts, "after").await.unwrap_or(0);
+        pace().await;
+        let end = block_at(to_ts - 1, "before").await.unwrap_or(99_999_999);
+        (start, end)
+    }
+
+    async fn fetch_with(
+        &self,
+        wallet: &str,
+        params: Option<TxListParams>,
+    ) -> Result<Vec<TransferRecord>, Error> {
         let address: Address = wallet
             .parse()
             .map_err(|e| format!("EVM 주소 형식이 아님({wallet}): {e}"))?;
 
-        let normals = self.client.get_transactions(&address, None).await?;
+        let normals = self.client.get_transactions(&address, params).await?;
+        pace().await;
         let erc20s = self
             .client
-            .get_erc20_token_transfer_events(TokenQueryOption::ByAddress(address), None)
+            .get_erc20_token_transfer_events(TokenQueryOption::ByAddress(address), params)
             .await?;
 
         let native = self
@@ -54,6 +80,25 @@ impl ChainAdapter for EvmAdapter {
             .collect();
         records.sort_by_key(|r| r.time);
         Ok(records)
+    }
+}
+
+impl ChainAdapter for EvmAdapter {
+    async fn fetch_transfers(&self, wallet: &str) -> Result<Vec<TransferRecord>, Error> {
+        self.fetch_with(wallet, None).await
+    }
+
+    /// 블록 범위로 창을 서버에 넘겨, 활동 많은 지갑에서 "최초 1만 건" 상한에 창이 잘리는 문제 회피
+    async fn fetch_transfers_between(
+        &self,
+        wallet: &str,
+        from_ts: i64,
+        to_ts: i64,
+    ) -> Result<Vec<TransferRecord>, Error> {
+        let (start_block, end_block) = self.block_range(from_ts, to_ts).await;
+        pace().await;
+        let params = TxListParams { start_block, end_block, ..Default::default() };
+        self.fetch_with(wallet, Some(params)).await
     }
 }
 
