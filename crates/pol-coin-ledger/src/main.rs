@@ -8,7 +8,7 @@ use pol_coin_core::{
     xlsx,
 };
 
-/// 암호화폐·토큰 거래 추적 CLI
+/// 지갑 거래내역 조회 CLI — 은행 거래내역 형태의 xlsx 원장 출력
 #[derive(Parser)]
 #[command(version, about)]
 struct Cli {

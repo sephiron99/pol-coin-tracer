@@ -6,7 +6,7 @@
 use std::path::Path;
 
 use chrono_tz::Tz;
-use rust_xlsxwriter::{Format, Workbook, Worksheet, XlsxError};
+use rust_xlsxwriter::{Format, Url, Workbook, Worksheet, XlsxError};
 
 use crate::record::{Direction, TransferRecord};
 use crate::value_usd::PriceBook;
@@ -17,10 +17,10 @@ const HEADERS: [&str; 17] = [
     "종류(입금 or 출금)",
     "기준지갑주소",
     "지갑명의자",
-    "출금한지갑주소",
-    "출금한지갑명의자",
-    "입금한지갑주소",
-    "입금한지갑명의자",
+    "보낸지갑주소",
+    "보낸지갑명의자",
+    "받은지갑주소",
+    "받은지갑명의자",
     "거래날짜",
     "거래시간",
     "코인/토큰종류",
@@ -36,6 +36,68 @@ fn write_headers(sheet: &mut Worksheet) -> Result<(), XlsxError> {
     let bold = Format::new().set_bold();
     for (col, h) in HEADERS.iter().enumerate() {
         sheet.write_with_format(0, col as u16, *h, &bold)?;
+    }
+    Ok(())
+}
+
+/// 체인 이름 → (주소 페이지 URL 접두, tx 페이지 URL 접두). 모르는 체인은 None
+fn explorer_prefixes(chain: &str) -> Option<(String, String)> {
+    match chain {
+        "bitcoin" => Some((
+            "https://mempool.space/address/".into(),
+            "https://mempool.space/tx/".into(),
+        )),
+        "solana" => Some((
+            "https://solscan.io/account/".into(),
+            "https://solscan.io/tx/".into(),
+        )),
+        "xrp" => Some((
+            "https://xrpscan.com/account/".into(),
+            "https://xrpscan.com/tx/".into(),
+        )),
+        evm => {
+            let chain: alloy_chains::Chain = evm.parse().ok()?;
+            let (_, base) = chain.named()?.etherscan_urls()?;
+            Some((format!("{base}/address/"), format!("{base}/tx/")))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::explorer_prefixes;
+
+    #[test]
+    fn explorer_prefixes_per_chain() {
+        let addr = |c: &str| explorer_prefixes(c).map(|(a, _)| a);
+        let tx = |c: &str| explorer_prefixes(c).map(|(_, t)| t);
+        assert_eq!(addr("mainnet").as_deref(), Some("https://etherscan.io/address/"));
+        assert_eq!(tx("polygon").as_deref(), Some("https://polygonscan.com/tx/"));
+        assert_eq!(addr("bitcoin").as_deref(), Some("https://mempool.space/address/"));
+        assert_eq!(addr("solana").as_deref(), Some("https://solscan.io/account/"));
+        assert_eq!(tx("xrp").as_deref(), Some("https://xrpscan.com/tx/"));
+        assert_eq!(explorer_prefixes("알수없는체인"), None);
+    }
+}
+
+/// 값은 그대로 표시하면서 탐색기 링크를 거는 텍스트 셀. 접두가 없으면 일반 텍스트 셀
+fn write_linked(
+    sheet: &mut Worksheet,
+    row: u32,
+    col: u16,
+    text: &str,
+    prefix: Option<&str>,
+) -> Result<(), XlsxError> {
+    if text.is_empty() {
+        return Ok(());
+    }
+    match prefix {
+        Some(p) => {
+            sheet.write_url(row, col, Url::new(format!("{p}{text}")).set_text(text))?;
+        }
+        None => {
+            sheet.write(row, col, text)?;
+        }
     }
     Ok(())
 }
@@ -57,15 +119,19 @@ fn write_record_cells(
         Direction::In => "입금",
         Direction::Out => "출금",
     };
+    // 주소·해시 셀에는 체인 탐색기 링크 (표시값은 그대로)
+    let urls = explorer_prefixes(&r.chain);
+    let addr_prefix = urls.as_ref().map(|(a, _)| a.as_str());
+    let tx_prefix = urls.as_ref().map(|(_, t)| t.as_str());
 
     sheet.write(row, 1, kind)?;
-    sheet.write(row, 2, base_wallet)?;
+    write_linked(sheet, row, 2, base_wallet, addr_prefix)?;
     // 3·5·7: 지갑명의자 컬럼들 — 빈 칸
     if let Some(from) = &r.from {
-        sheet.write(row, 4, from.as_str())?;
+        write_linked(sheet, row, 4, from, addr_prefix)?;
     }
     if let Some(to) = &r.to {
-        sheet.write(row, 6, to.as_str())?;
+        write_linked(sheet, row, 6, to, addr_prefix)?;
     }
     sheet.write(row, 8, local.format("%Y-%m-%d").to_string())?;
     sheet.write(row, 9, local.format("%H:%M:%S").to_string())?;
@@ -79,7 +145,7 @@ fn write_record_cells(
     if let Some(fee) = r.fee {
         sheet.write_number(row, 14, fee)?;
     }
-    sheet.write(row, 15, r.hash.as_str())?;
+    write_linked(sheet, row, 15, &r.hash, tx_prefix)?;
     if !r.note.is_empty() {
         sheet.write(row, 16, r.note.as_str())?;
     }
@@ -128,7 +194,8 @@ pub fn write_trace(
 
     // 루트 행: 추적 시작점 식별 (수량·시각 등은 빈 칸)
     sheet.write(1, 0, "0")?;
-    sheet.write(1, 2, root_wallet)?;
+    let root_addr_prefix = explorer_prefixes(chain);
+    write_linked(sheet, 1, 2, root_wallet, root_addr_prefix.as_ref().map(|(a, _)| a.as_str()))?;
     sheet.write(1, 10, asset)?;
     sheet.write(1, 13, chain)?;
     sheet.write(1, 16, "추적 루트")?;
@@ -175,10 +242,10 @@ fn write_manual(workbook: &mut Workbook) -> Result<(), XlsxError> {
         ("종류(입금 or 출금)", "기준지갑이 보낸 쪽이면 출금, 받은 쪽이면 입금"),
         ("기준지갑주소", "조회 대상 지갑 주소 (자금추적에서는 해당 전송의 부모지갑)"),
         ("지갑명의자", "기준지갑 명의자 — 아직 데이터 소스가 없어 빈 칸"),
-        ("출금한지갑주소/명의자", "자산이 나간 지갑. 종류=출금이면 기준지갑의 정보가 들어감"),
+        ("보낸지갑주소/명의자", "자산을 보낸(나간) 지갑. 종류=출금이면 기준지갑의 정보가 들어감"),
         (
-            "입금한지갑주소/명의자",
-            "자산이 들어온 지갑. 종류=입금이면 기준지갑의 정보가 들어감. \
+            "받은지갑주소/명의자",
+            "자산을 받은(들어온) 지갑. 종류=입금이면 기준지갑의 정보가 들어감. \
              비트코인은 수신처가 여럿일 수 있어 첫 주소만 기재하고 비고에 수신처 수를 남김",
         ),
         (
@@ -200,7 +267,11 @@ fn write_manual(workbook: &mut Workbook) -> Result<(), XlsxError> {
             "트랜잭션 수수료, 네이티브 코인 단위 (숫자). EVM 토큰 행은 같은 해시의 일반 행에 이미 있어 빈 칸, \
              비트코인은 지갑이 부담한 출금 행에만 기재",
         ),
-        ("tx hash", "트랜잭션 해시"),
+        (
+            "tx hash",
+            "트랜잭션 해시. 주소·해시 셀에는 체인 탐색기(Etherscan류·mempool.space·Solscan·XRPSCAN) \
+             링크가 걸려 있어 클릭하면 실제 온체인 데이터를 확인할 수 있음",
+        ),
         (
             "비고",
             "스왑(A→B): 같은 해시 안에 순유출·순유입 자산이 공존하면 자동 표기 / 실패 / 컨트랙트 생성 / \

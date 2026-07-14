@@ -1,5 +1,5 @@
 [package]
-name = "pol-coin-tracer"
+name = "pol-coin-ledger"
 version = "0.0.1"
 authors = [ "sephiron <sephiron@hanmail.net>" ]
 edition = "2024"

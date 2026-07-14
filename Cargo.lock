@@ -2038,7 +2038,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "pol-coin-tracer"
+name = "pol-coin-ledger"
 version = "0.0.1"
 dependencies = [
  "chrono",
