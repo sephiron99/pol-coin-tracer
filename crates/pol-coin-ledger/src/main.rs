@@ -2,7 +2,7 @@ use chrono::{NaiveDate, Utc};
 use clap::Parser;
 use pol_coin_core::{
     provider::{ChainAdapter, detect_chain, make_adapter},
-    record::{Direction, TransferRecord, annotate_swaps},
+    record::{Direction, TransferRecord, annotate_balances, annotate_swaps},
     settings::{Settings, day_start_utc},
     value_usd::PriceBook,
     xlsx,
@@ -70,14 +70,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
     let adapter = make_adapter(&chain_arg, cli.api_key.clone())?;
+    // 잔고는 누적값이라 조회 창 이전 이력까지 받아 계산한 뒤, 표시만 창으로 자른다
     let mut records = adapter
-        .fetch_transfers_between(&cli.wallet, from_ts, to_ts)
+        .fetch_transfers_between(&cli.wallet, 0, to_ts)
         .await?;
     annotate_swaps(&mut records);
+    annotate_balances(&mut records);
     records.retain(|r| {
         let ts = r.time.timestamp();
         ts >= from_ts && ts < to_ts
     });
+    if records.iter().any(|r| r.balance.is_some_and(|b| b < 0.0)) {
+        eprintln!(
+            "경고: 잔고가 음수인 행이 있습니다 — 이력 일부가 누락됐을 수 있습니다\
+             (EVM 내부 트랜잭션 미반영, 또는 조회 상한 초과)"
+        );
+    }
 
     // 최종 대상: 타겟 트랜잭션이 지정되면 그 해시의 레코드들만(수수료 행+토큰 행), 아니면 전체
     let selected: Vec<&TransferRecord> = match &cli.tx {
@@ -117,7 +125,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         format!("{head}_{from}_{to}.xlsx").into()
     });
     let prices = PriceBook::for_records(&selected).await;
-    xlsx::write(&path, &selected, &cli.wallet, tz, &prices)?;
+    xlsx::write(&path, &selected, tz, &prices)?;
     println!("{}건을 {}에 저장", selected.len(), path.display());
     Ok(())
 }

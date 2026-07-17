@@ -51,6 +51,19 @@ pub fn detect_chain(wallet: &str) -> &'static str {
     }
 }
 
+/// 체인의 네이티브 코인 심볼 (수수료가 차감되는 자산). 모르는 체인은 None
+pub fn native_symbol(chain: &str) -> Option<String> {
+    match chain {
+        "bitcoin" => Some("BTC".into()),
+        "solana" => Some("SOL".into()),
+        "xrp" => Some("XRP".into()),
+        evm => {
+            let chain: alloy_chains::Chain = evm.parse().ok()?;
+            chain.named()?.native_currency_symbol().map(String::from)
+        }
+    }
+}
+
 /// 네 어댑터를 하나의 타입으로 — async trait은 dyn 불가라 enum으로 정적 디스패치
 pub enum AnyAdapter {
     Evm(crate::evm::EvmAdapter),

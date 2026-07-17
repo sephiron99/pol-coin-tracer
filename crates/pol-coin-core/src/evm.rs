@@ -8,7 +8,10 @@ use alloy_primitives::{
 use chrono::{DateTime, Utc};
 use foundry_block_explorers::{
     Client,
-    account::{ERC20TokenTransferEvent, NormalTransaction, TokenQueryOption, TxListParams},
+    account::{
+        ERC20TokenTransferEvent, InternalTransaction, InternalTxQueryOption, NormalTransaction,
+        TokenQueryOption, TxListParams,
+    },
 };
 use crate::provider::{ChainAdapter, Error};
 use crate::record::{Direction, TransferRecord};
@@ -64,6 +67,14 @@ impl EvmAdapter {
             .client
             .get_erc20_token_transfer_events(TokenQueryOption::ByAddress(address), params)
             .await?;
+        pace().await;
+        // 내부 트랜잭션: 컨트랙트를 거친 네이티브 코인 이동(스왑 결과, 거래소 출금 등).
+        // 없으면 잔고가 실제와 크게 어긋나므로 반드시 포함. 조회 이력 없는 지갑은 빈 목록
+        let internals = self
+            .client
+            .get_internal_transactions(InternalTxQueryOption::ByAddress(address), params)
+            .await
+            .unwrap_or_default();
 
         let native = self
             .chain
@@ -72,11 +83,17 @@ impl EvmAdapter {
             .unwrap_or("");
         let chain_name = self.chain.to_string();
 
-        // 병합 후 시간 오름차순 안정 정렬 — 같은 시각이면 일반(수수료 행)이 토큰 행보다 앞
+        // 병합 후 시간 오름차순 안정 정렬 — 같은 시각이면 일반(수수료 행)이 토큰·내부 행보다 앞
         let mut records: Vec<TransferRecord> = normals
             .iter()
             .map(|t| normal_to_record(t, address, native, &chain_name))
             .chain(erc20s.iter().map(|e| erc20_to_record(e, address, &chain_name)))
+            .chain(
+                internals
+                    .iter()
+                    .filter(|i| i.is_error == "0" && i.value > alloy_primitives::U256::ZERO)
+                    .map(|i| internal_to_record(i, address, native, &chain_name)),
+            )
             .collect();
         records.sort_by_key(|r| r.time);
         Ok(records)
@@ -136,10 +153,38 @@ fn normal_to_record(
         to: tx.to.map(|a| a.to_string()),
         asset: native.to_string(),
         amount: parse_f64(format_ether(tx.value)),
-        fee: tx.gas_price.map(|p| parse_f64(format_ether(p * tx.gas_used))),
+        // 수수료는 트랜잭션을 보낸 쪽이 부담 — 입금 행에 기재하면 잔고가 잘못 깎인다
+        fee: (from == Some(wallet))
+            .then(|| tx.gas_price.map(|p| parse_f64(format_ether(p * tx.gas_used))))
+            .flatten(),
         hash: tx.hash.value().map(|h| h.to_string()).unwrap_or_default(),
         chain: chain_name.to_string(),
         note: notes.join(", "),
+        balance: None,
+    }
+}
+
+/// 내부 트랜잭션(컨트랙트 경유 네이티브 코인 이동) → 레코드.
+/// 수수료는 같은 해시의 일반 트랜잭션 행에 이미 있으므로 여기서는 기재하지 않음
+fn internal_to_record(
+    tx: &InternalTransaction,
+    wallet: Address,
+    native: &str,
+    chain_name: &str,
+) -> TransferRecord {
+    let to = tx.to.value().copied();
+    TransferRecord {
+        time: ts_to_time(&tx.time_stamp),
+        direction: if tx.from == wallet { Direction::Out } else { Direction::In },
+        from: Some(tx.from.to_string()),
+        to: to.map(|a| a.to_string()),
+        asset: native.to_string(),
+        amount: parse_f64(format_ether(tx.value)),
+        fee: None,
+        hash: tx.hash.to_string(),
+        chain: chain_name.to_string(),
+        note: "내부 트랜잭션".into(),
+        balance: None,
     }
 }
 
@@ -163,5 +208,6 @@ fn erc20_to_record(
         hash: ev.hash.to_string(),
         chain: chain_name.to_string(),
         note: format!("ERC-20({})", ev.contract_address),
+        balance: None,
     }
 }

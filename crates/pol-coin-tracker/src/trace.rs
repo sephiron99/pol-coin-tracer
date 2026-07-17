@@ -168,6 +168,7 @@ mod tests {
             hash: format!("{from}-{to}-{ts}"),
             chain: "test".into(),
             note: note.into(),
+            balance: None,
         }
     }
 

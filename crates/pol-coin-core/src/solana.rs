@@ -124,6 +124,7 @@ fn tx_to_records(tx: &Value, wallet: &str) -> Vec<TransferRecord> {
         hash,
         chain: "solana".into(),
         note: String::new(),
+        balance: None,
     };
     let mut records = Vec::new();
 

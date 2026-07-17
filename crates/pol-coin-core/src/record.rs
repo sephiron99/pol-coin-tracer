@@ -78,6 +78,46 @@ pub struct TransferRecord {
     pub chain: String,
     /// 비고 (실패, 토큰 컨트랙트 주소 등)
     pub note: String,
+    /// 이 거래 직후 기준지갑의 해당 자산 잔고. `annotate_balances`가 채움 (어댑터는 None)
+    pub balance: Option<f64>,
+}
+
+/// 기준지갑의 자산별 잔고를 시간순 누적으로 계산해 각 행에 기록.
+/// 레코드는 시간 오름차순이어야 하고, **조회 창 이전 이력까지 포함**해야 값이 실제 잔고와 맞는다.
+/// 수수료는 그 체인의 네이티브 코인에서 차감한다 (토큰 행의 수수료가 토큰 잔고를 깎지 않도록)
+pub fn annotate_balances(records: &mut [TransferRecord]) {
+    use std::collections::HashMap;
+
+    // 자산 → (잔고, 지금까지 본 최대 규모 — f64 오차 정리 기준)
+    let mut balances: HashMap<String, (f64, f64)> = HashMap::new();
+    for r in records.iter_mut() {
+        // 수수료는 네이티브 코인 잔고에서 차감 (레코드의 자산과 다를 수 있음)
+        if let Some(fee) = r.fee {
+            if let Some(native) = crate::provider::native_symbol(&r.chain) {
+                let e = balances.entry(native).or_insert((0.0, 0.0));
+                e.0 -= fee;
+                e.1 = e.1.max(e.0.abs());
+            }
+        }
+        let delta = match r.direction {
+            Direction::In => r.amount,
+            Direction::Out => -r.amount,
+        };
+        let e = balances.entry(r.asset.clone()).or_insert((0.0, 0.0));
+        e.0 += delta;
+        e.1 = e.1.max(e.0.abs()).max(r.amount.abs());
+        r.balance = Some(clean_balance(e.0, e.1));
+    }
+}
+
+/// f64 누적 오차 정리. 오차는 다뤄온 금액의 규모에 비례해 커지므로(상대오차 ≈1e-16)
+/// 그 규모 기준으로 유효자리를 잘라낸다 — 정확히 소진된 잔고가 -1.2e-11처럼 보이는 것을 막는다
+fn clean_balance(v: f64, scale: f64) -> f64 {
+    let eps = (scale * 1e-12).max(1e-15);
+    if v.abs() < eps {
+        return 0.0;
+    }
+    (v / eps).round() * eps
 }
 
 #[cfg(test)]
@@ -97,6 +137,7 @@ mod tests {
             hash: hash.into(),
             chain: "test".into(),
             note: note.into(),
+            balance: None,
         }
     }
 
@@ -123,6 +164,84 @@ mod tests {
         ];
         annotate_swaps(&mut records);
         assert!(records.iter().all(|r| r.note.is_empty()));
+    }
+
+    /// 잔고 테스트용 — 체인·수수료를 지정할 수 있는 레코드
+    fn rec_fee(chain: &str, direction: Direction, asset: &str, amount: f64, fee: Option<f64>) -> TransferRecord {
+        TransferRecord {
+            chain: chain.into(),
+            fee,
+            ..rec("h", direction, asset, amount, "")
+        }
+    }
+
+    #[test]
+    fn exhausted_balance_is_exactly_zero() {
+        // 받은 만큼 그대로 내보내면 f64 오차 없이 0으로 보여야 함
+        let mut records = vec![
+            rec_fee("bitcoin", Direction::In, "BTC", 0.08378158, None),
+            rec_fee("bitcoin", Direction::Out, "BTC", 0.08377874, Some(0.00000284)),
+        ];
+        annotate_balances(&mut records);
+        assert_eq!(records[1].balance, Some(0.0));
+    }
+
+    #[test]
+    fn large_amounts_dont_leave_negative_dust() {
+        // 6자리 규모 USDT를 여러 번 주고받아 소진 — 오차가 음수로 남으면 안 됨
+        let mut records = vec![
+            rec_fee("mainnet", Direction::In, "USDT", 7796.0, None),
+            rec_fee("mainnet", Direction::In, "USDT", 61747.062, None),
+            rec_fee("mainnet", Direction::In, "USDT", 180000.0, None),
+            rec_fee("mainnet", Direction::Out, "USDT", 100000.0, None),
+            rec_fee("mainnet", Direction::Out, "USDT", 149543.062, None),
+        ];
+        annotate_balances(&mut records);
+        assert_eq!(records[4].balance, Some(0.0));
+    }
+
+    #[test]
+    fn balances_accumulate_per_asset() {
+        let mut records = vec![
+            rec_fee("mainnet", Direction::In, "ETH", 2.0, None),
+            rec_fee("mainnet", Direction::In, "USDT", 100.0, None),
+            rec_fee("mainnet", Direction::Out, "USDT", 30.0, None),
+            rec_fee("mainnet", Direction::Out, "ETH", 0.5, None),
+        ];
+        annotate_balances(&mut records);
+        assert_eq!(records[0].balance, Some(2.0));
+        assert_eq!(records[1].balance, Some(100.0)); // 자산별로 독립 누적
+        assert_eq!(records[2].balance, Some(70.0));
+        assert_eq!(records[3].balance, Some(1.5));
+    }
+
+    #[test]
+    fn fee_is_deducted_from_native_coin_not_the_token() {
+        // ETH 10 보유 상태에서 USDT 토큰 전송(수수료는 같은 해시의 네이티브 행에 기재)
+        let mut records = vec![
+            rec_fee("mainnet", Direction::In, "ETH", 10.0, None),
+            rec_fee("mainnet", Direction::Out, "ETH", 0.0, Some(0.01)), // 수수료 전용 행
+            rec_fee("mainnet", Direction::Out, "USDT", 50.0, None),
+        ];
+        annotate_balances(&mut records);
+        assert_eq!(records[1].balance, Some(9.99)); // ETH에서 수수료 차감
+        assert_eq!(records[2].balance, Some(-50.0)); // USDT 잔고는 수수료 영향 없음
+    }
+
+    #[test]
+    fn fee_on_token_row_still_hits_native_balance() {
+        // XRP: 수수료가 IOU 행에 붙어도 XRP 잔고에서 차감돼야 함
+        let mut records = vec![
+            rec_fee("xrp", Direction::In, "XRP", 100.0, None),
+            rec_fee("xrp", Direction::In, "USD", 5.0, Some(0.000012)),
+        ];
+        annotate_balances(&mut records);
+        assert_eq!(records[1].balance, Some(5.0)); // IOU 잔고는 그대로
+        // 다음 XRP 행이 있었다면 100 - 0.000012에서 이어짐
+        let mut more = records.clone();
+        more.push(rec_fee("xrp", Direction::Out, "XRP", 10.0, None));
+        annotate_balances(&mut more);
+        assert!((more[2].balance.unwrap() - 89.999988).abs() < 1e-9);
     }
 
     #[test]

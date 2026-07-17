@@ -238,6 +238,7 @@ fn item_to_records(item: &Value, wallet: &str) -> Vec<TransferRecord> {
         hash,
         chain: "xrp".into(),
         note: String::new(),
+        balance: None,
     };
 
     // 실패: 개시자에게만 수수료 행
@@ -253,28 +254,12 @@ fn item_to_records(item: &Value, wallet: &str) -> Vec<TransferRecord> {
         };
     }
 
-    // 기준지갑이 보내거나 받는 Payment: delivered_amount(부분지불 안전) 기준
+    // 모든 유형을 메타 잔액 변화(AffectedNodes)로 기록한다 — 기준지갑의 실제 자산 이동은
+    // 이것이 유일한 진실원. Payment의 delivered_amount는 "수취인이 받은 것"이라
+    // 교차통화 결제(XRP를 보내 IOU를 전달)에서는 지갑의 실제 지출과 다르다.
+    // 부분지불(tfPartialPayment)도 잔액 변화라 자동으로 안전
     let destination = tx["Destination"].as_str().unwrap_or_default();
-    if tx_type == "Payment" && (is_sender || destination == wallet) {
-        let delivered = [&meta["delivered_amount"], &tx["Amount"]]
-            .into_iter()
-            .find_map(parse_amount);
-        let Some((asset, amount, note)) = delivered else {
-            return Vec::new();
-        };
-        let direction = if is_sender { Direction::Out } else { Direction::In };
-        return vec![TransferRecord {
-            direction,
-            from: Some(sender.to_string()),
-            to: Some(destination.to_string()),
-            asset,
-            amount,
-            note,
-            ..base
-        }];
-    }
-
-    // 그 외(OfferCreate 등)와 남의 트랜잭션이 지갑 오퍼를 체결한 경우: 메타 잔액 변화 기반
+    let is_payment = tx_type == "Payment";
     let mut records = Vec::new();
     for (asset, delta, issuer) in balance_changes(meta, wallet) {
         // 개시자의 XRP 변화량에는 수수료가 섞여 있으므로 분리 (Fee 컬럼은 base에 이미 있음)
@@ -286,12 +271,18 @@ fn item_to_records(item: &Value, wallet: &str) -> Vec<TransferRecord> {
         if transferred.abs() < 1e-9 {
             continue; // 수수료뿐인 XRP 변화 — 아래 수수료 행으로 처리
         }
+        // 상대방 주소는 Payment에서만 특정 가능 (오퍼 체결 등은 상대가 여럿일 수 있음)
         let (direction, from, to) = if transferred > 0.0 {
-            (Direction::In, None, Some(wallet.to_string()))
+            let payer = is_payment.then(|| sender.to_string());
+            (Direction::In, payer, Some(wallet.to_string()))
         } else {
-            (Direction::Out, Some(wallet.to_string()), None)
+            let payee = (is_payment && !destination.is_empty()).then(|| destination.to_string());
+            (Direction::Out, Some(wallet.to_string()), payee)
         };
-        let mut notes = vec![format!("유형: {tx_type}")];
+        let mut notes = Vec::new();
+        if !is_payment {
+            notes.push(format!("유형: {tx_type}"));
+        }
         if !issuer.is_empty() {
             notes.push(format!("IOU(발행자 {issuer})"));
         }
@@ -308,7 +299,7 @@ fn item_to_records(item: &Value, wallet: &str) -> Vec<TransferRecord> {
         });
     }
     if records.is_empty() && is_sender {
-        // 잔액 변화 없음(TrustSet 등) — 수수료 행
+        // 잔액 변화 없음(TrustSet·미체결 오퍼 등) — 수수료 행
         records.push(TransferRecord {
             from: Some(sender.to_string()),
             note: format!("유형: {tx_type}"),
@@ -324,42 +315,78 @@ mod tests {
 
     const W: &str = "r기준지갑";
 
-    fn payment(sender: &str, dest: &str, delivered: Value) -> Value {
+    /// 기준지갑의 XRP 잔액이 pre → post로 바뀌는 AccountRoot 노드 (드롭)
+    fn xrp_node(pre: i64, post: i64) -> Value {
+        json!({"ModifiedNode": {"LedgerEntryType": "AccountRoot",
+            "FinalFields": {"Account": W, "Balance": post.to_string()},
+            "PreviousFields": {"Balance": pre.to_string()}}})
+    }
+
+    /// 기준지갑의 IOU 트러스트라인 변화 (low 계정이 기준지갑)
+    fn iou_node(currency: &str, pre: &str, post: &str) -> Value {
+        json!({"ModifiedNode": {"LedgerEntryType": "RippleState",
+            "FinalFields": {
+                "LowLimit": {"issuer": W}, "HighLimit": {"issuer": "r발행자"},
+                "Balance": {"currency": currency, "value": post}},
+            "PreviousFields": {"Balance": {"value": pre}}}})
+    }
+
+    fn payment(sender: &str, dest: &str, nodes: Vec<Value>) -> Value {
         json!({
             "tx": {
                 "TransactionType": "Payment", "Account": sender, "Destination": dest,
                 "Fee": "12", "date": 700_000_000, "hash": "해시"
             },
-            "meta": {"TransactionResult": "tesSUCCESS", "delivered_amount": delivered}
+            "meta": {"TransactionResult": "tesSUCCESS", "AffectedNodes": nodes}
         })
     }
 
     #[test]
     fn xrp_payment_out_with_fee() {
-        let r = &item_to_records(&payment(W, "상대", json!("25000000")), W)[0];
+        // 25 XRP 송금 + 수수료 12드롭 → AccountRoot는 25.000012 XRP 감소
+        let item = payment(W, "상대", vec![xrp_node(100_000_000, 74_999_988)]);
+        let r = &item_to_records(&item, W)[0];
         assert_eq!(r.direction, Direction::Out);
         assert_eq!(r.asset, "XRP");
-        assert_eq!(r.amount, 25.0);
+        assert!((r.amount - 25.0).abs() < 1e-9); // 수수료를 분리한 순 송금액
         assert_eq!(r.fee, Some(0.000012));
+        assert_eq!(r.to.as_deref(), Some("상대"));
         // 리플 에포크 변환: 700,000,000 + 946,684,800 = 2022-03-08 근방
         assert_eq!(r.time.timestamp(), 1_646_684_800);
     }
 
     #[test]
     fn xrp_payment_in_without_fee() {
-        let r = &item_to_records(&payment("상대", W, json!("1000000")), W)[0];
+        let item = payment("상대", W, vec![xrp_node(0, 1_000_000)]);
+        let r = &item_to_records(&item, W)[0];
         assert_eq!(r.direction, Direction::In);
         assert_eq!(r.amount, 1.0);
-        assert_eq!(r.fee, None);
+        assert_eq!(r.fee, None); // 수수료는 보낸 쪽 부담
+        assert_eq!(r.from.as_deref(), Some("상대"));
     }
 
     #[test]
     fn iou_payment_notes_issuer() {
-        let iou = json!({"currency": "USD", "issuer": "r발행자", "value": "9.5"});
-        let r = &item_to_records(&payment("상대", W, iou), W)[0];
+        let item = payment("상대", W, vec![iou_node("USD", "0", "9.5")]);
+        let r = &item_to_records(&item, W)[0];
         assert_eq!(r.asset, "USD");
         assert_eq!(r.amount, 9.5);
+        assert_eq!(r.direction, Direction::In);
         assert!(r.note.contains("발행자 r발행자"));
+    }
+
+    #[test]
+    fn cross_currency_payment_records_what_the_wallet_actually_spent() {
+        // 지갑이 XRP를 팔아 상대에게 USD를 전달 — delivered_amount는 USD지만
+        // 지갑이 실제로 쓴 것은 XRP 30. 잔액 변화 기준이라 XRP 지출로 기록돼야 함
+        let mut item = payment(W, "상대", vec![xrp_node(100_000_000, 69_999_988)]);
+        item["meta"]["delivered_amount"] =
+            json!({"currency": "USD", "issuer": "r발행자", "value": "10"});
+        let records = item_to_records(&item, W);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].asset, "XRP");
+        assert_eq!(records[0].direction, Direction::Out);
+        assert!((records[0].amount - 30.0).abs() < 1e-9);
     }
 
     #[test]
@@ -386,7 +413,7 @@ mod tests {
     #[test]
     fn unrelated_or_failed_incoming_is_skipped() {
         // 실패한 Payment를 상대가 개시 → 지갑 입장에선 기록할 것 없음
-        let mut item = payment("상대", W, json!("1000000"));
+        let mut item = payment("상대", W, vec![xrp_node(0, 1_000_000)]);
         item["meta"]["TransactionResult"] = json!("tecPATH_DRY");
         assert!(item_to_records(&item, W).is_empty());
     }

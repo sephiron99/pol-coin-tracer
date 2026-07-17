@@ -131,6 +131,7 @@ fn to_record(tx: &EsploraTx, wallet: &str) -> Option<TransferRecord> {
         hash: tx.txid.clone(),
         chain: "bitcoin".into(),
         note: String::new(),
+        balance: None,
     };
 
     if spent > received {
