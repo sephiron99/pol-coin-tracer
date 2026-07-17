@@ -23,6 +23,10 @@ Windows 전용(WinSafe)인 GUI는 타겟이 `i686-pc-windows-msvc`다
 - `cargo build`: WSL에서는 [msvc-wsl-rust](/mnt/wsl/home/seph/prj/msvc-linker) 링커가 필요
   (`.cargo/config.toml`의 `linker` 경로를 환경에 맞게 수정).
 - `cargo check`: 링크를 하지 않으므로 링커 없이 WSL에서 타입 검증 가능.
+- **GUI 스모크 테스트 주의**: WSL에서 `timeout N ...exe`로 죽이면 WSL 쪽 브리지만 죽고
+  Windows 프로세스는 창 없이 남는다. 이 좀비들이 exe 이미지 섹션을 잡고 있으면 이후
+  \\wsl 경로에서의 실행이 즉사(0xC0000005)하거나 창 없이 매달리는 것처럼 보인다 —
+  테스트 후 `Get-Process pol-coin-analyzer | Stop-Process -Force`로 정리할 것.
 
 # 구조
 * `crates/pol-coin-core` — 핵심 도메인 라이브러리
@@ -63,7 +67,7 @@ Windows 전용(WinSafe)인 GUI는 타겟이 `i686-pc-windows-msvc`다
 # GUI:  crates/pol-coin-analyzer
 * Windows 전용 GUI (winsafe 0.0.28, `windows_subsystem = "windows"`). 리눅스에서는 안내문 스텁 main만 컴파일되어 workspace 빌드·테스트가 유지됨
 * '거래내역 (ledger)'/'자금추적 (tracker)' 두 탭(`gui::Tab`+`TabPage`, `src/app.rs`). 각 탭의 입력 필드(빈 칸은 인자 생략)를 CLI 인자로 변환해 실행파일을 워커 스레드에서 실행(`CREATE_NO_WINDOW`)하고, 실행한 명령줄+표준출력+표준에러를 읽기전용 멀티라인 Edit에 표시(`\n`→`\r\n`, 100KB 초과분 잘라냄). 실행 중에는 실행 버튼 비활성
-* 모든 입력칸은 히스토리 콤보박스(`CBS_DROPDOWN`, 필드당 최근 10개): 실행 버튼을 누를 때 값이 히스토리 맨 앞으로 저장되고(`%APPDATA%\pol-coin-analyzer\history.tsv`, 탭문자 구분 `필드id\t값`), **API 키 필드(`*_api`)는 평문 저장을 피해 세션 내 히스토리만**. ↓키로 드롭다운 열기는 콤보 내부 Edit를 `SetWindowSubclass`(comctl32 raw FFI)로 서브클래스해 구현 — winsafe의 user 이벤트는 창당 마지막 등록 1개만 실행되므로 `wm_create` 일괄 부착은 창(메인/탭페이지)별로 1회만 등록할 것. 기본값 있는 필드(실행파일 경로·깊이·자식/지갑 상한)는 최신 히스토리(없으면 기본값)를 미리 채움
+* 모든 입력칸은 히스토리 콤보박스(`CBS_DROPDOWN`, 필드당 최근 10개): 실행 버튼을 누를 때 값이 히스토리 맨 앞으로 저장되고(`%APPDATA%\pol-coin-analyzer\history.tsv`, 탭문자 구분 `필드id\t값`), **API 키 필드(`*_api`)는 평문 저장을 피해 세션 내 히스토리만**. ↓키로 드롭다운 열기는 콤보 내부 Edit를 `SetWindowSubclass`(comctl32 raw FFI)로 서브클래스해 구현 — winsafe의 user 이벤트는 창당 마지막 등록 1개만 실행되므로 `wm_create` 일괄 부착은 창(메인/탭페이지)별로 1회만 등록할 것. **winsafe는 콤보를 높이 0으로 생성하는데 클래식 콤보(비v6 manifest)는 생성 높이가 곧 펼친 전체 높이라 목록이 보이지 않음** → 생성 후 `SetWindowPos`로 창 높이를 dpi_y(200)으로 늘려 리스트 공간 확보(같은 `wm_create`에서 처리). 기본값 있는 필드(실행파일 경로·깊이·자식/지갑 상한)는 최신 히스토리(없으면 기본값)를 미리 채움
 * 실행파일 탐색: 기본값은 GUI와 같은 디렉토리의 `pol-coin-ledger.exe`/`pol-coin-tracker.exe`(없으면 이름만 넣어 PATH 탐색), 상단 경로 필드에서 사용자가 수정 가능. 각 필드 옆 '찾기…' 버튼은 파일 선택 대화상자(*.exe 필터)로 경로 지정 — comdlg32 `GetOpenFileNameW`를 직접 `extern "system"` FFI로 선언해 사용. **winsafe 0.0.28의 COM(IFileOpenDialog 등)은 vtable이 Rust ABI `fn` 포인터라 32비트 타겟(stdcall)에서 첫 호출부터 스택 파괴로 즉사(0xC0000005) — 이 크레이트는 i686이므로 winsafe COM 사용 금지**
 * 빌드: 위 **Build** 섹션 참조 — `crates/pol-coin-analyzer/.cargo/config.toml`이 타겟(i686-pc-windows-msvc)과 msvc-wsl-rust 링커를 지정하므로, 크레이트 디렉토리 안에서 `cargo build`(`--target` 불필요). 워크스페이스 루트의 빌드·테스트는 리눅스 타겟 그대로(스텁 main)라 영향 없음
 

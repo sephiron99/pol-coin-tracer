@@ -265,9 +265,20 @@ unsafe extern "system" fn history_edit_proc(
     unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
 }
 
-/// 콤보의 내부 Edit에 ↓키 드롭다운 서브클래스를 부착 (컨트롤 생성 후에만 유효)
+/// 콤보 초기화 (컨트롤 생성 후에만 유효): 드롭다운 리스트 높이 부여 + ↓키 서브클래스 부착.
+/// winsafe는 콤보를 높이 0으로 생성하는데, 클래식 콤보는 생성 높이가 곧 펼친 전체
+/// 높이라 그대로 두면 목록이 열려도 보이지 않는다 → 창 높이를 늘려 리스트 공간 확보
 fn attach_down_open(cb: &gui::ComboBox) {
-    let combo_ptr = cb.hwnd().ptr();
+    let hwnd = cb.hwnd();
+    if let Ok(rc) = hwnd.GetWindowRect() {
+        let _ = hwnd.SetWindowPos(
+            w::HwndPlace::None,
+            w::POINT::default(),
+            w::SIZE::with(rc.right - rc.left, gui::dpi_y(200)),
+            co::SWP::NOMOVE | co::SWP::NOZORDER | co::SWP::NOACTIVATE,
+        );
+    }
+    let combo_ptr = hwnd.ptr();
     let mut info: COMBOBOXINFO = unsafe { std::mem::zeroed() };
     info.cb_size = std::mem::size_of::<COMBOBOXINFO>() as u32;
     if unsafe { GetComboBoxInfo(combo_ptr, &mut info) } != 0 && !info.hwnd_item.is_null() {
