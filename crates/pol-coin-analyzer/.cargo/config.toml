@@ -1,0 +1,8 @@
+# GUI는 Windows 전용(WinSafe)이라 기본 타겟을 32비트 MSVC로 고정.
+# 이 설정은 cargo를 이 디렉토리(안)에서 실행할 때 적용된다 →
+#   cd crates/pol-coin-analyzer && cargo build   (--target 불필요)
+# 링커·runner 설정은 워크스페이스 루트의 .cargo/config.toml에 있음 (설정 병합됨).
+# 워크스페이스 루트의 cargo build/test는 리눅스 타겟 그대로(스텁 main)라 영향 없음.
+
+[build]
+target = "i686-pc-windows-msvc"

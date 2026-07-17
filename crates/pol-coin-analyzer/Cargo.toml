@@ -1,0 +1,10 @@
+[package]
+name = "pol-coin-analyzer"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+
+# Windows 전용 GUI — 리눅스에서는 스텁 main만 컴파일됨 (workspace 빌드 유지용)
+[target.'cfg(windows)'.dependencies]
+winsafe = { version = "0.0.28", features = ["gui"] }

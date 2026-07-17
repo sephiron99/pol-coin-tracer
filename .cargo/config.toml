@@ -1,0 +1,7 @@
+# WSL에서 MSVC 타겟 링크: msvc-wsl-rust 래퍼 (CLAUDE.md Build 섹션 참조)
+# linker 경로는 환경에 맞게 수정할 것.
+# runner: 링커가 만든 .exe에 실행 권한이 없어 cargo run이 실패하므로 +x 후 실행 (WSL interop).
+
+[target.i686-pc-windows-msvc]
+linker = "/mnt/wsl/home/seph/prj/msvc-linker/linker-x86.sh"
+runner = ["sh", "-c", "chmod +x \"$0\" && exec \"$0\" \"$@\""]
