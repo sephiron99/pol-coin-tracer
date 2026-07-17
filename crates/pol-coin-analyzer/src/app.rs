@@ -1,12 +1,21 @@
 //! GUI 본체 — ledger/tracker 탭에서 옵션을 입력받아 CLI 인자로 변환해 실행하고,
-//! 표준출력+표준에러를 출력 영역(textarea)에 표시한다
+//! 표준출력+표준에러를 출력 영역(textarea)에 표시한다.
+//! 모든 입력칸은 히스토리 콤보박스(최근 10개, ↓키로 드롭다운)이며
+//! 히스토리는 %APPDATA%\pol-coin-analyzer\history.tsv에 저장 (API 키는 세션 내에서만)
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::process::Command;
+use std::rc::Rc;
 
 use winsafe::{self as w, co, gui, prelude::*};
 
 /// 멀티라인 Edit의 표시 한도 — 초과분은 잘라내고 안내를 붙인다
 const OUTPUT_LIMIT: usize = 100_000;
+
+/// 입력칸당 히스토리 보관 개수
+const MAX_HISTORY: usize = 10;
 
 pub fn run() {
     if let Err(e) = MainWindow::create_and_run() {
@@ -108,18 +117,222 @@ fn open_file_dialog(
     }
 }
 
-/// 파일 선택 대화상자를 띄워 선택한 .exe 경로를 대상 Edit에 넣는다 (취소하면 그대로)
-fn browse_exe(wnd: &gui::WindowMain, target: &gui::Edit) -> w::AnyResult<()> {
+/// 파일 선택 대화상자를 띄워 선택한 .exe 경로를 대상 입력칸에 넣는다 (취소하면 그대로)
+fn browse_exe(wnd: &gui::WindowMain, target: &HistField) -> w::AnyResult<()> {
     let picked = open_file_dialog(
         wnd.hwnd(),
         "실행파일 선택",
         &[("실행파일 (*.exe)", "*.exe"), ("모든 파일 (*.*)", "*.*")],
     )?;
     if let Some(path) = picked {
-        target.set_text(&path)?;
+        target.set_text(&path);
     }
     Ok(())
 }
+
+// ── 입력 히스토리 ──────────────────────────────────────────────────────────
+
+/// 필드별 입력 히스토리 (최신 우선, 필드당 최대 [`MAX_HISTORY`]개)
+struct History {
+    map: HashMap<String, Vec<String>>,
+    path: PathBuf,
+}
+
+impl History {
+    /// %APPDATA%\pol-coin-analyzer\history.tsv에서 로드 (없거나 못 읽으면 빈 히스토리)
+    fn load() -> Self {
+        let path = std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_default()
+            .join("pol-coin-analyzer")
+            .join("history.tsv");
+        let mut map: HashMap<String, Vec<String>> = HashMap::new();
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            for line in text.lines() {
+                if let Some((id, value)) = line.split_once('\t') {
+                    if !value.is_empty() {
+                        let list = map.entry(id.to_owned()).or_default();
+                        if list.len() < MAX_HISTORY && !list.iter().any(|v| v == value) {
+                            list.push(value.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+        Self { map, path }
+    }
+
+    fn get(&self, id: &str) -> &[String] {
+        self.map.get(id).map(|v| v.as_slice()).unwrap_or(&[])
+    }
+
+    /// 값을 맨 앞으로 (중복은 끌어올림, 상한 유지). 빈 값은 무시
+    fn push(&mut self, id: &str, value: &str) {
+        let value = value.trim();
+        if value.is_empty() {
+            return;
+        }
+        let list = self.map.entry(id.to_owned()).or_default();
+        list.retain(|v| v != value);
+        list.insert(0, value.to_owned());
+        list.truncate(MAX_HISTORY);
+    }
+
+    /// 파일로 저장. API 키 필드(`*_api`)는 평문 저장을 피하려고 제외 — 세션 내 히스토리만
+    fn save(&self) {
+        let mut text = String::new();
+        for (id, list) in &self.map {
+            if id.ends_with("_api") {
+                continue;
+            }
+            for v in list {
+                text.push_str(id);
+                text.push('\t');
+                text.push_str(v);
+                text.push('\n');
+            }
+        }
+        if let Some(dir) = self.path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(&self.path, text);
+    }
+}
+
+// ── ↓키로 히스토리 드롭다운 열기 — 콤보 내부 Edit 서브클래스 ──────────────
+
+#[repr(C)]
+struct RECT {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+#[repr(C)]
+struct COMBOBOXINFO {
+    cb_size: u32,
+    rc_item: RECT,
+    rc_button: RECT,
+    state_button: u32,
+    hwnd_combo: *mut std::ffi::c_void,
+    hwnd_item: *mut std::ffi::c_void,
+    hwnd_list: *mut std::ffi::c_void,
+}
+
+type SubclassProc = unsafe extern "system" fn(
+    hwnd: *mut std::ffi::c_void,
+    msg: u32,
+    wparam: usize,
+    lparam: isize,
+    id: usize,
+    ref_data: usize,
+) -> isize;
+
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn GetComboBoxInfo(combo: *mut std::ffi::c_void, info: *mut COMBOBOXINFO) -> i32;
+    fn SendMessageW(hwnd: *mut std::ffi::c_void, msg: u32, wparam: usize, lparam: isize) -> isize;
+}
+
+#[link(name = "comctl32")]
+unsafe extern "system" {
+    fn SetWindowSubclass(hwnd: *mut std::ffi::c_void, pfn: SubclassProc, id: usize, ref_data: usize) -> i32;
+    fn DefSubclassProc(hwnd: *mut std::ffi::c_void, msg: u32, wparam: usize, lparam: isize) -> isize;
+}
+
+const WM_KEYDOWN: u32 = 0x0100;
+const VK_DOWN: usize = 0x28;
+const CB_SHOWDROPDOWN: u32 = 0x014F;
+const CB_GETDROPPEDSTATE: u32 = 0x0157;
+
+/// 콤보 내부 Edit의 서브클래스 프로시저: 목록이 닫혀 있을 때 ↓키면 드롭다운을 연다
+unsafe extern "system" fn history_edit_proc(
+    hwnd: *mut std::ffi::c_void,
+    msg: u32,
+    wparam: usize,
+    lparam: isize,
+    _id: usize,
+    combo: usize,
+) -> isize {
+    if msg == WM_KEYDOWN && wparam == VK_DOWN {
+        let combo = combo as *mut std::ffi::c_void;
+        if unsafe { SendMessageW(combo, CB_GETDROPPEDSTATE, 0, 0) } == 0 {
+            unsafe { SendMessageW(combo, CB_SHOWDROPDOWN, 1, 0) };
+            return 0;
+        }
+    }
+    unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+}
+
+/// 콤보의 내부 Edit에 ↓키 드롭다운 서브클래스를 부착 (컨트롤 생성 후에만 유효)
+fn attach_down_open(cb: &gui::ComboBox) {
+    let combo_ptr = cb.hwnd().ptr();
+    let mut info: COMBOBOXINFO = unsafe { std::mem::zeroed() };
+    info.cb_size = std::mem::size_of::<COMBOBOXINFO>() as u32;
+    if unsafe { GetComboBoxInfo(combo_ptr, &mut info) } != 0 && !info.hwnd_item.is_null() {
+        unsafe { SetWindowSubclass(info.hwnd_item, history_edit_proc, 1, combo_ptr as usize) };
+    }
+}
+
+// ── 히스토리 입력칸 ────────────────────────────────────────────────────────
+
+/// 히스토리 드롭다운이 달린 입력칸 (편집 가능 콤보박스)
+#[derive(Clone)]
+struct HistField {
+    cb: gui::ComboBox,
+    id: &'static str,
+}
+
+impl HistField {
+    fn text(&self) -> String {
+        self.cb.hwnd().GetWindowText().unwrap_or_default()
+    }
+
+    fn set_text(&self, s: &str) {
+        let _ = self.cb.hwnd().SetWindowText(s);
+    }
+
+    /// 드롭다운 목록을 히스토리로 다시 채운다 (편집 중 텍스트는 유지)
+    fn reload(&self, hist: &History) {
+        let cur = self.text();
+        self.cb.items().delete_all();
+        let _ = self.cb.items().add(hist.get(self.id));
+        self.set_text(&cur);
+    }
+}
+
+/// 히스토리 입력칸 생성. `default`가 있으면 최신 히스토리(없으면 기본값)를 미리 채운다
+fn hist_combo(
+    parent: &(impl GuiParent + 'static),
+    hist: &History,
+    id: &'static str,
+    default: &str,
+    x: i32,
+    y: i32,
+    width: i32,
+) -> HistField {
+    let mut items: Vec<String> = hist.get(id).to_vec();
+    if !default.is_empty() && !items.iter().any(|v| v == default) {
+        items.push(default.to_owned());
+    }
+    let selected = if default.is_empty() { None } else { Some(0) };
+    let refs: Vec<&str> = items.iter().map(|s| s.as_str()).collect();
+    let cb = gui::ComboBox::new(
+        parent,
+        gui::ComboBoxOpts {
+            position: gui::dpi(x, y),
+            width: gui::dpi_x(width),
+            control_style: co::CBS::DROPDOWN | co::CBS::AUTOHSCROLL,
+            items: &refs,
+            selected_item: selected,
+            ..Default::default()
+        },
+    );
+    HistField { cb, id }
+}
+
+// ── 실행 ──────────────────────────────────────────────────────────────────
 
 /// 값이 비어 있지 않으면 "--flag 값"을 인자 목록에 추가
 fn push_opt(args: &mut Vec<String>, flag: &str, value: &str) {
@@ -186,22 +399,10 @@ fn spawn_run(page: &gui::TabPage, btn: &gui::Button, out: &gui::Edit, exe: Strin
     });
 }
 
-fn label(page: &gui::TabPage, text: &str, x: i32, y: i32) -> gui::Label {
+fn label(parent: &(impl GuiParent + 'static), text: &str, x: i32, y: i32) -> gui::Label {
     gui::Label::new(
-        page,
+        parent,
         gui::LabelOpts { text, position: gui::dpi(x, y + 3), ..Default::default() },
-    )
-}
-
-fn edit(page: &gui::TabPage, text: &str, x: i32, y: i32, width: i32) -> gui::Edit {
-    gui::Edit::new(
-        page,
-        gui::EditOpts {
-            text,
-            position: gui::dpi(x, y),
-            width: gui::dpi_x(width),
-            ..Default::default()
-        },
     )
 }
 
@@ -228,6 +429,8 @@ struct MainWindow {
 
 impl MainWindow {
     fn create_and_run() -> w::AnyResult<i32> {
+        let hist = Rc::new(RefCell::new(History::load()));
+
         let wnd = gui::WindowMain::new(gui::WindowMainOpts {
             title: "pol-coin-analyzer — 거래내역·자금추적",
             size: gui::dpi(850, 700),
@@ -235,35 +438,17 @@ impl MainWindow {
         });
 
         // 상단 공통: 실행파일 경로 (기본값 = GUI와 같은 디렉터리, 수정 가능)
-        let _l1 = gui::Label::new(
-            &wnd,
-            gui::LabelOpts { text: "ledger 실행파일", position: gui::dpi(10, 13), ..Default::default() },
-        );
-        let ledger_exe = gui::Edit::new(
-            &wnd,
-            gui::EditOpts {
-                text: &default_exe("pol-coin-ledger"),
-                position: gui::dpi(110, 10),
-                width: gui::dpi_x(255),
-                ..Default::default()
-            },
-        );
+        let (ledger_exe, tracker_exe);
+        {
+            let h = hist.borrow();
+            label(&wnd, "ledger 실행파일", 10, 10);
+            ledger_exe = hist_combo(&wnd, &h, "ledger_exe", &default_exe("pol-coin-ledger"), 110, 10, 255);
+            label(&wnd, "tracker 실행파일", 425, 10);
+            tracker_exe = hist_combo(&wnd, &h, "tracker_exe", &default_exe("pol-coin-tracker"), 530, 10, 255);
+        }
         let ledger_browse = gui::Button::new(
             &wnd,
             gui::ButtonOpts { text: "찾기…", position: gui::dpi(370, 8), width: gui::dpi_x(45), ..Default::default() },
-        );
-        let _l2 = gui::Label::new(
-            &wnd,
-            gui::LabelOpts { text: "tracker 실행파일", position: gui::dpi(425, 13), ..Default::default() },
-        );
-        let tracker_exe = gui::Edit::new(
-            &wnd,
-            gui::EditOpts {
-                text: &default_exe("pol-coin-tracker"),
-                position: gui::dpi(530, 10),
-                width: gui::dpi_x(255),
-                ..Default::default()
-            },
         );
         let tracker_browse = gui::Button::new(
             &wnd,
@@ -271,9 +456,9 @@ impl MainWindow {
         );
         // 핸들러가 Err를 반환하면 winsafe가 앱을 종료시키므로 오류는 여기서 표시하고 삼킨다
         ledger_browse.on().bn_clicked({
-            let (wnd, edit) = (wnd.clone(), ledger_exe.clone());
+            let (wnd, field) = (wnd.clone(), ledger_exe.clone());
             move || {
-                if let Err(e) = browse_exe(&wnd, &edit) {
+                if let Err(e) = browse_exe(&wnd, &field) {
                     let _ = wnd.hwnd().MessageBox(
                         &format!("파일 선택 대화상자 오류: {e}"),
                         "pol-coin-analyzer",
@@ -284,9 +469,9 @@ impl MainWindow {
             }
         });
         tracker_browse.on().bn_clicked({
-            let (wnd, edit) = (wnd.clone(), tracker_exe.clone());
+            let (wnd, field) = (wnd.clone(), tracker_exe.clone());
             move || {
-                if let Err(e) = browse_exe(&wnd, &edit) {
+                if let Err(e) = browse_exe(&wnd, &field) {
                     let _ = wnd.hwnd().MessageBox(
                         &format!("파일 선택 대화상자 오류: {e}"),
                         "pol-coin-analyzer",
@@ -296,9 +481,18 @@ impl MainWindow {
                 Ok(())
             }
         });
+        // ↓키 드롭다운 부착 — user wm_create는 창당 마지막 1개만 실행되므로 창별로 일괄 등록
+        wnd.on().wm_create({
+            let (e1, e2) = (ledger_exe.clone(), tracker_exe.clone());
+            move |_| {
+                attach_down_open(&e1.cb);
+                attach_down_open(&e2.cb);
+                Ok(0)
+            }
+        });
 
-        let ledger = LedgerTab::new(&wnd, ledger_exe.clone());
-        let tracker = TrackerTab::new(&wnd, tracker_exe.clone());
+        let ledger = LedgerTab::new(&wnd, ledger_exe.clone(), hist.clone());
+        let tracker = TrackerTab::new(&wnd, tracker_exe.clone(), hist.clone());
         let tab = gui::Tab::new(
             &wnd,
             gui::TabOpts {
@@ -324,43 +518,78 @@ struct LedgerTab {
 }
 
 impl LedgerTab {
-    fn new(parent: &(impl GuiParent + 'static), exe: gui::Edit) -> Self {
+    fn new(parent: &(impl GuiParent + 'static), exe: HistField, hist: Rc<RefCell<History>>) -> Self {
         let page = gui::TabPage::new(parent, gui::TabPageOpts::default());
 
-        label(&page, "지갑주소", 10, 10);
-        let wallet = edit(&page, "", 110, 10, 600);
-        label(&page, "체인", 10, 40);
-        let chain = edit(&page, "", 110, 40, 130);
-        label(&page, "(빈칸=주소로 자동 추정)", 250, 40);
-        label(&page, "API 키", 430, 40);
-        let api_key = edit(&page, "", 490, 40, 220);
-        label(&page, "시작일", 10, 70);
-        let from = edit(&page, "", 110, 70, 100);
-        label(&page, "종료일", 230, 70);
-        let to = edit(&page, "", 300, 70, 100);
-        label(&page, "출력파일", 430, 70);
-        let output = edit(&page, "", 490, 70, 220);
-        label(&page, "타겟 tx", 10, 100);
-        let tx = edit(&page, "", 110, 100, 500);
+        let (wallet, chain, api_key, from, to, output, tx);
+        {
+            let h = hist.borrow();
+            label(&page, "지갑주소", 10, 10);
+            wallet = hist_combo(&page, &h, "ledger_wallet", "", 110, 10, 600);
+            label(&page, "체인", 10, 40);
+            chain = hist_combo(&page, &h, "ledger_chain", "", 110, 40, 130);
+            label(&page, "(빈칸=주소로 자동 추정)", 250, 40);
+            label(&page, "API 키", 430, 40);
+            api_key = hist_combo(&page, &h, "ledger_api", "", 490, 40, 220);
+            label(&page, "시작일", 10, 70);
+            from = hist_combo(&page, &h, "ledger_from", "", 110, 70, 100);
+            label(&page, "종료일", 230, 70);
+            to = hist_combo(&page, &h, "ledger_to", "", 300, 70, 100);
+            label(&page, "출력파일", 430, 70);
+            output = hist_combo(&page, &h, "ledger_output", "", 490, 70, 220);
+            label(&page, "타겟 tx", 10, 100);
+            tx = hist_combo(&page, &h, "ledger_tx", "", 110, 100, 500);
+        }
         let run_btn = gui::Button::new(
             &page,
             gui::ButtonOpts { text: "실행", position: gui::dpi(640, 98), width: gui::dpi_x(90), ..Default::default() },
         );
         let out = output_edit(&page, 135, 455);
 
+        // 이 페이지 소속 입력칸 (↓키 부착용) / exe 포함 목록 (히스토리 갱신용)
+        let page_fields = vec![
+            wallet.clone(), chain.clone(), api_key.clone(), from.clone(),
+            to.clone(), output.clone(), tx.clone(),
+        ];
+        let mut hist_fields = page_fields.clone();
+        hist_fields.push(exe.clone());
+
+        page.on().wm_create({
+            let fields = page_fields;
+            move |_| {
+                for f in &fields {
+                    attach_down_open(&f.cb);
+                }
+                Ok(0)
+            }
+        });
+
         let new_self = Self { page: page.clone() };
         run_btn.on().bn_clicked({
             let (page, run_btn2, out) = (page.clone(), run_btn.clone(), out.clone());
             move || {
+                {
+                    let mut h = hist.borrow_mut();
+                    for f in &hist_fields {
+                        h.push(f.id, &f.text());
+                    }
+                    h.save();
+                }
+                {
+                    let h = hist.borrow();
+                    for f in &hist_fields {
+                        f.reload(&h);
+                    }
+                }
                 let mut args = Vec::new();
-                push_opt(&mut args, "-w", &wallet.text()?);
-                push_opt(&mut args, "-c", &chain.text()?);
-                push_opt(&mut args, "-k", &api_key.text()?);
-                push_opt(&mut args, "--from", &from.text()?);
-                push_opt(&mut args, "--to", &to.text()?);
-                push_opt(&mut args, "-t", &tx.text()?);
-                push_opt(&mut args, "-o", &output.text()?);
-                spawn_run(&page, &run_btn2, &out, exe.text()?, args);
+                push_opt(&mut args, "-w", &wallet.text());
+                push_opt(&mut args, "-c", &chain.text());
+                push_opt(&mut args, "-k", &api_key.text());
+                push_opt(&mut args, "--from", &from.text());
+                push_opt(&mut args, "--to", &to.text());
+                push_opt(&mut args, "-t", &tx.text());
+                push_opt(&mut args, "-o", &output.text());
+                spawn_run(&page, &run_btn2, &out, exe.text(), args);
                 Ok(())
             }
         });
@@ -375,54 +604,89 @@ struct TrackerTab {
 }
 
 impl TrackerTab {
-    fn new(parent: &(impl GuiParent + 'static), exe: gui::Edit) -> Self {
+    fn new(parent: &(impl GuiParent + 'static), exe: HistField, hist: Rc<RefCell<History>>) -> Self {
         let page = gui::TabPage::new(parent, gui::TabPageOpts::default());
 
-        label(&page, "지갑주소", 10, 10);
-        let wallet = edit(&page, "", 110, 10, 600);
-        label(&page, "자산", 10, 40);
-        let asset = edit(&page, "", 110, 40, 90);
-        label(&page, "체인", 220, 40);
-        let chain = edit(&page, "", 270, 40, 130);
-        label(&page, "API 키", 430, 40);
-        let api_key = edit(&page, "", 490, 40, 220);
-        label(&page, "시작일", 10, 70);
-        let from = edit(&page, "", 110, 70, 100);
-        label(&page, "종료일", 230, 70);
-        let to = edit(&page, "", 300, 70, 100);
-        label(&page, "출력파일", 430, 70);
-        let output = edit(&page, "", 490, 70, 220);
-        label(&page, "깊이", 10, 100);
-        let depth = edit(&page, "5", 110, 100, 50);
-        label(&page, "자식 상한", 180, 100);
-        let max_children = edit(&page, "10", 260, 100, 50);
-        label(&page, "지갑 상한", 330, 100);
-        let max_wallets = edit(&page, "100", 410, 100, 60);
-        label(&page, "타겟 tx", 10, 130);
-        let tx = edit(&page, "", 110, 130, 500);
+        let (wallet, asset, chain, api_key, from, to, output, depth, max_children, max_wallets, tx);
+        {
+            let h = hist.borrow();
+            label(&page, "지갑주소", 10, 10);
+            wallet = hist_combo(&page, &h, "tracker_wallet", "", 110, 10, 600);
+            label(&page, "자산", 10, 40);
+            asset = hist_combo(&page, &h, "tracker_asset", "", 110, 40, 90);
+            label(&page, "체인", 220, 40);
+            chain = hist_combo(&page, &h, "tracker_chain", "", 270, 40, 130);
+            label(&page, "API 키", 430, 40);
+            api_key = hist_combo(&page, &h, "tracker_api", "", 490, 40, 220);
+            label(&page, "시작일", 10, 70);
+            from = hist_combo(&page, &h, "tracker_from", "", 110, 70, 100);
+            label(&page, "종료일", 230, 70);
+            to = hist_combo(&page, &h, "tracker_to", "", 300, 70, 100);
+            label(&page, "출력파일", 430, 70);
+            output = hist_combo(&page, &h, "tracker_output", "", 490, 70, 220);
+            label(&page, "깊이", 10, 100);
+            depth = hist_combo(&page, &h, "tracker_depth", "5", 110, 100, 50);
+            label(&page, "자식 상한", 180, 100);
+            max_children = hist_combo(&page, &h, "tracker_children", "10", 260, 100, 50);
+            label(&page, "지갑 상한", 330, 100);
+            max_wallets = hist_combo(&page, &h, "tracker_wallets", "100", 410, 100, 60);
+            label(&page, "타겟 tx", 10, 130);
+            tx = hist_combo(&page, &h, "tracker_tx", "", 110, 130, 500);
+        }
         let run_btn = gui::Button::new(
             &page,
             gui::ButtonOpts { text: "실행", position: gui::dpi(640, 128), width: gui::dpi_x(90), ..Default::default() },
         );
         let out = output_edit(&page, 165, 425);
 
+        let page_fields = vec![
+            wallet.clone(), asset.clone(), chain.clone(), api_key.clone(), from.clone(),
+            to.clone(), output.clone(), depth.clone(), max_children.clone(),
+            max_wallets.clone(), tx.clone(),
+        ];
+        let mut hist_fields = page_fields.clone();
+        hist_fields.push(exe.clone());
+
+        page.on().wm_create({
+            let fields = page_fields;
+            move |_| {
+                for f in &fields {
+                    attach_down_open(&f.cb);
+                }
+                Ok(0)
+            }
+        });
+
         let new_self = Self { page: page.clone() };
         run_btn.on().bn_clicked({
             let (page, run_btn2, out) = (page.clone(), run_btn.clone(), out.clone());
             move || {
+                {
+                    let mut h = hist.borrow_mut();
+                    for f in &hist_fields {
+                        h.push(f.id, &f.text());
+                    }
+                    h.save();
+                }
+                {
+                    let h = hist.borrow();
+                    for f in &hist_fields {
+                        f.reload(&h);
+                    }
+                }
                 let mut args = Vec::new();
-                push_opt(&mut args, "-w", &wallet.text()?);
-                push_opt(&mut args, "-a", &asset.text()?);
-                push_opt(&mut args, "-c", &chain.text()?);
-                push_opt(&mut args, "-k", &api_key.text()?);
-                push_opt(&mut args, "--from", &from.text()?);
-                push_opt(&mut args, "--to", &to.text()?);
-                push_opt(&mut args, "--depth", &depth.text()?);
-                push_opt(&mut args, "--max-children", &max_children.text()?);
-                push_opt(&mut args, "--max-wallets", &max_wallets.text()?);
-                push_opt(&mut args, "-t", &tx.text()?);
-                push_opt(&mut args, "-o", &output.text()?);
-                spawn_run(&page, &run_btn2, &out, exe.text()?, args);
+                push_opt(&mut args, "-w", &wallet.text());
+                push_opt(&mut args, "-a", &asset.text());
+                push_opt(&mut args, "-c", &chain.text());
+                push_opt(&mut args, "-k", &api_key.text());
+                push_opt(&mut args, "--from", &from.text());
+                push_opt(&mut args, "--to", &to.text());
+                push_opt(&mut args, "--depth", &depth.text());
+                push_opt(&mut args, "--max-children", &max_children.text());
+                push_opt(&mut args, "--max-wallets", &max_wallets.text());
+                push_opt(&mut args, "-t", &tx.text());
+                push_opt(&mut args, "-o", &output.text());
+                spawn_run(&page, &run_btn2, &out, exe.text(), args);
                 Ok(())
             }
         });
