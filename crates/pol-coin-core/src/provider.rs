@@ -26,7 +26,8 @@ pub trait ChainAdapter {
 
 /// --chain 미지정 시 주소 형식으로 체인 추정. 형식이 서로 겹치지 않는 규칙만 사용:
 /// EVM은 0x+40hex, 비트코인 Base58은 25~35자(1…/3…)·bech32는 bc1…,
-/// XRP 클래식 주소는 r 시작 25~35자, 솔라나 pubkey는 Base58 36~44자(비트코인보다 길다)
+/// XRP 클래식 주소는 r 시작 25~35자, Tron은 T 시작 34자,
+/// 솔라나 pubkey는 Base58 36~44자(비트코인·Tron보다 길다)
 pub fn detect_chain(wallet: &str) -> &'static str {
     let is_base58 = |s: &str| {
         s.chars()
@@ -39,11 +40,14 @@ pub fn detect_chain(wallet: &str) -> &'static str {
         && (14..=74).contains(&wallet.len())
         && wallet.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
     let xrp = wallet.starts_with('r') && (25..=35).contains(&wallet.len()) && is_base58(wallet);
+    let tron = wallet.starts_with('T') && wallet.len() == 34 && is_base58(wallet);
     let solana = (36..=44).contains(&wallet.len()) && is_base58(wallet);
     if btc_legacy || btc_bech32 {
         "bitcoin"
     } else if xrp {
         "xrp"
+    } else if tron {
+        "tron"
     } else if solana {
         "solana"
     } else {
@@ -57,6 +61,7 @@ pub fn native_symbol(chain: &str) -> Option<String> {
         "bitcoin" => Some("BTC".into()),
         "solana" => Some("SOL".into()),
         "xrp" => Some("XRP".into()),
+        "tron" => Some("TRX".into()),
         evm => {
             let chain: alloy_chains::Chain = evm.parse().ok()?;
             chain.named()?.native_currency_symbol().map(String::from)
@@ -64,12 +69,13 @@ pub fn native_symbol(chain: &str) -> Option<String> {
     }
 }
 
-/// 네 어댑터를 하나의 타입으로 — async trait은 dyn 불가라 enum으로 정적 디스패치
+/// 다섯 어댑터를 하나의 타입으로 — async trait은 dyn 불가라 enum으로 정적 디스패치
 pub enum AnyAdapter {
     Evm(crate::evm::EvmAdapter),
     Bitcoin(crate::bitcoin::BitcoinAdapter),
     Solana(crate::solana::SolanaAdapter),
     Xrp(crate::xrp::XrpAdapter),
+    Tron(crate::tron::TronAdapter),
 }
 
 impl ChainAdapter for AnyAdapter {
@@ -79,10 +85,11 @@ impl ChainAdapter for AnyAdapter {
             AnyAdapter::Bitcoin(a) => a.fetch_transfers(wallet).await,
             AnyAdapter::Solana(a) => a.fetch_transfers(wallet).await,
             AnyAdapter::Xrp(a) => a.fetch_transfers(wallet).await,
+            AnyAdapter::Tron(a) => a.fetch_transfers(wallet).await,
         }
     }
 
-    // 기본 구현에 맡기면 내부 어댑터의 구간 조회 오버라이드(EVM)를 타지 않으므로 명시적으로 위임
+    // 기본 구현에 맡기면 내부 어댑터의 구간 조회 오버라이드(EVM·Tron)를 타지 않으므로 명시적으로 위임
     async fn fetch_transfers_between(
         &self,
         wallet: &str,
@@ -94,16 +101,18 @@ impl ChainAdapter for AnyAdapter {
             AnyAdapter::Bitcoin(a) => a.fetch_transfers_between(wallet, from_ts, to_ts).await,
             AnyAdapter::Solana(a) => a.fetch_transfers_between(wallet, from_ts, to_ts).await,
             AnyAdapter::Xrp(a) => a.fetch_transfers_between(wallet, from_ts, to_ts).await,
+            AnyAdapter::Tron(a) => a.fetch_transfers_between(wallet, from_ts, to_ts).await,
         }
     }
 }
 
-/// 체인 이름/ID → 어댑터. bitcoin·solana·xrp 외에는 EVM(Etherscan V2)으로 해석
+/// 체인 이름/ID → 어댑터. bitcoin·solana·xrp·tron 외에는 EVM(Etherscan V2)으로 해석
 pub fn make_adapter(chain: &str, api_key: Option<String>) -> Result<AnyAdapter, Error> {
     match chain.to_ascii_lowercase().as_str() {
         "bitcoin" | "btc" => Ok(AnyAdapter::Bitcoin(crate::bitcoin::BitcoinAdapter::new()?)),
         "solana" | "sol" => Ok(AnyAdapter::Solana(crate::solana::SolanaAdapter::new()?)),
         "xrp" | "xrpl" | "ripple" => Ok(AnyAdapter::Xrp(crate::xrp::XrpAdapter::new()?)),
+        "tron" | "trx" => Ok(AnyAdapter::Tron(crate::tron::TronAdapter::new()?)),
         evm => {
             let chain: alloy_chains::Chain =
                 evm.parse().map_err(|_| format!("알 수 없는 체인: {evm}"))?;
@@ -130,6 +139,8 @@ mod tests {
         assert_eq!(detect_chain("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"), "solana");
         // XRP 클래식 주소: r 시작 Base58 25~35자
         assert_eq!(detect_chain("rN7n7otQDd6FczFgLdSqtcsAUxDkw6fzRH"), "xrp");
+        // Tron: T 시작 Base58 34자
+        assert_eq!(detect_chain("TNPeeaaFB7K9cmo4uQpcU32zGK8G1NYqeL"), "tron");
         // 애매한 입력은 기존 기본값 mainnet 유지
         assert_eq!(detect_chain("hello"), "mainnet");
         assert_eq!(detect_chain("30OIl0000000000000000000000000000"), "mainnet"); // Base58 위반 문자

@@ -122,9 +122,9 @@ pub async fn trace<A: ChainAdapter>(
     Ok(rows)
 }
 
-/// 비고에서 토큰 식별자(ERC-20(..)/SPL(..)/IOU(..)) 추출. 없으면 네이티브 코인(빈 문자열)
+/// 비고에서 토큰 식별자(ERC-20(..)/TRC-20(..)/SPL(..)/IOU(..)) 추출. 없으면 네이티브 코인(빈 문자열)
 fn token_id(note: &str) -> String {
-    for prefix in ["ERC-20(", "SPL(", "IOU("] {
+    for prefix in ["ERC-20(", "TRC-20(", "SPL(", "IOU("] {
         if let Some(start) = note.find(prefix) {
             if let Some(len) = note[start..].find(')') {
                 return note[start..=start + len].to_string();

@@ -2033,6 +2033,7 @@ version = "0.0.1"
 dependencies = [
  "alloy-chains",
  "alloy-primitives",
+ "bs58",
  "chrono",
  "chrono-tz",
  "foundry-block-explorers",
@@ -2040,6 +2041,7 @@ dependencies = [
  "rust_xlsxwriter",
  "serde",
  "serde_json",
+ "sha2",
  "tokio",
  "toml",
 ]
