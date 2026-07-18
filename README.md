@@ -20,10 +20,12 @@
 | Solana | 공식 JSON-RPC (`SOLANA_RPC_URL`로 교체 가능) | 불필요 |
 | XRP Ledger | xrplcluster.com (`XRPL_RPC_URL`로 교체 가능) | 불필요 |
 | Tron (TRX·TRC-20) | TronGrid v1 (`TRONGRID_API_KEY`로 쿼터 상향 가능) | 불필요 |
+| TON (텔레그램, Jetton 포함) | toncenter v3 (`TONCENTER_API_KEY`로 쿼터 상향 가능) | 불필요 |
 
 - EVM은 일반 트랜잭션 + ERC-20 + **내부 트랜잭션**을 통합해 잔고가 온체인 실제 값과 일치합니다.
 - XRP는 모든 트랜잭션 유형을 메타(AffectedNodes) 잔액 변화로 기록해 교차통화 결제·부분지불도 정확합니다.
 - Tron은 네이티브 TRX + TRC-20 + 내부 트랜잭션을 통합해 컨트랙트 지갑(수수료 대납형)의 유출까지 잡습니다. TRC-10 수량과 스테이킹·보팅 보상은 기록하지 않습니다.
+- TON은 EQ…/UQ…/raw 주소를 모두 받고(주소 처리는 [tonlib-rs](https://github.com/ston-fi/tonlib-rs)의 `tonlib-core`), 수신 트랜잭션의 소액 수수료도 기재해 잔고를 맞춥니다. 스토리지 임대료는 기록되지 않아 잔고가 미세하게 어긋날 수 있습니다.
 - Etherscan 무료 플랜 실검증(2026-07): mainnet·polygon·arbitrum 동작, BSC·Base·Optimism은 유료 플랜 전용. 호출 제한(3회/초)은 자동 페이싱으로 대응합니다.
 
 ## 빌드
@@ -59,13 +61,13 @@ cargo run -p pol-coin-ledger -- -w bc1qYourWallet... --from 2024-01-01
 | 옵션 | 설명 |
 |---|---|
 | `-w, --wallet` | 지갑 주소 (env: `WALLET_ADDRESS`) |
-| `-c, --chain` | EVM 이름/체인 ID, `bitcoin`, `solana`, `xrp`, `tron`. 생략 시 주소 형식으로 추정 |
+| `-c, --chain` | EVM 이름/체인 ID, `bitcoin`, `solana`, `xrp`, `tron`, `ton`. 생략 시 주소 형식으로 추정 |
 | `-k, --api-key` | Etherscan API 키 — EVM만 필수 (env: `ETHERSCAN_API_KEY`) |
 | `--from`, `--to` | 조회 날짜 `YYYY-MM-DD` (양끝 포함, 표시 타임존 기준). 기본값: 실행 당일 |
 | `-t, --tx` | 특정 트랜잭션 해시만 조회 |
 | `-o, --output` | XLSX 저장 경로. 기본 `<지갑앞10자>_<시작일>_<종료일>.xlsx` |
 
-잔고 계산을 위해 조회 시작일 이전 이력까지 내려받아 누적한 뒤 표시만 기간으로 자릅니다.
+잔고 계산을 위해 조회 시작일 이전 이력까지 내려받아 누적한 뒤 표시만 기간으로 자릅니다. 조회 상한으로 과거 이력이 잘리는 대량 활동 지갑(거래소 등)은 온체인 현재 잔고를 닻으로 삼아 뒤에서 역산해 잔고를 보정합니다(Tron·TON 지원).
 
 ### 자금 흐름 추적 (pol-coin-tracker)
 
@@ -116,5 +118,5 @@ timezone = "Asia/Seoul"   # IANA 이름, 파일이 없으면 기본 KST
 ## 주의
 
 - **API 키와 지갑 주소를 소스에 하드코딩하지 마세요.** 환경변수나 CLI 옵션으로 주입하세요.
-- 조회 상한: Bitcoin·XRP 1,000건, Solana 200건, Tron 엔드포인트당 1,000건. EVM은 구간을 블록 범위로 변환해 대량 활동 지갑도 조회 창이 잘리지 않으며, Tron도 `--from`/`--to` 구간을 서버에서 잘라 조회합니다.
+- 조회 상한: Bitcoin·XRP 1,000건, Solana 200건, Tron·TON 엔드포인트당 1,000건. EVM은 구간을 블록 범위로 변환해 대량 활동 지갑도 조회 창이 잘리지 않으며, Tron·TON도 `--from`/`--to` 구간을 서버에서 잘라 조회합니다.
 - Polygon 네이티브 심볼 POL은 Binance 상장(2024-09) 이전 날짜의 시세가 비어 있습니다(MATIC 별칭 폴백은 향후 과제).

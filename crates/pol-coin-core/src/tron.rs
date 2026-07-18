@@ -83,9 +83,9 @@ impl TronAdapter {
                 break;
             }
             if page_idx == MAX_PAGES - 1 {
-                // 시간 오름차순 조회라 상한 초과분은 "이후" 내역이 잘린다
+                // 내림차순 조회라 상한 초과분은 "과거" 내역이 잘린다 → 잔고 누적이 부정확해질 수 있음
                 eprintln!(
-                    "경고: {what}이(가) 많아 앞쪽 {}건까지만 조회했습니다 — 조회 구간을 좁혀 주세요",
+                    "경고: {what}이(가) 많아 최근 {}건까지만 조회했습니다 — 이전 이력이 잘려 잔고가 부정확할 수 있습니다(조회 구간을 좁혀 주세요)",
                     items.len()
                 );
             }
@@ -113,15 +113,17 @@ impl TronAdapter {
             u
         };
 
-        // 네이티브(TRX)·컨트랙트 호출·내부 트랜잭션
-        let txs: Vec<TronTx> = self
+        // 네이티브(TRX)·컨트랙트 호출·내부 트랜잭션.
+        // 최신부터 내림차순으로 받아(상한 초과 시 과거가 잘리도록 — 비트코인·EVM과 동일한 방향) 뒤집는다
+        let mut txs: Vec<TronTx> = self
             .paginate(
                 &window(format!(
-                    "{API_BASE}/accounts/{wallet}/transactions?limit=200&order_by=block_timestamp,asc"
+                    "{API_BASE}/accounts/{wallet}/transactions?limit=200&order_by=block_timestamp,desc"
                 )),
                 "트랜잭션",
             )
             .await?;
+        txs.reverse();
         // 같은 시각이면 수수료(네이티브) 행이 토큰 행보다 앞에 오도록 먼저 쌓는다 (EVM과 동일)
         let mut records: Vec<TransferRecord> = txs
             .iter()
@@ -130,15 +132,16 @@ impl TronAdapter {
 
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
 
-        // TRC-20 토큰 전송
-        let tokens: Vec<Trc20Tx> = self
+        // TRC-20 토큰 전송 (마찬가지로 최신부터 받아 뒤집는다)
+        let mut tokens: Vec<Trc20Tx> = self
             .paginate(
                 &window(format!(
-                    "{API_BASE}/accounts/{wallet}/transactions/trc20?limit=200&order_by=block_timestamp,asc"
+                    "{API_BASE}/accounts/{wallet}/transactions/trc20?limit=200&order_by=block_timestamp,desc"
                 )),
                 "TRC-20 전송",
             )
             .await?;
+        tokens.reverse();
         records.extend(tokens.iter().filter_map(|t| trc20_to_record(t, wallet)));
 
         records.sort_by_key(|r| r.time); // 안정 정렬 — 같은 시각이면 위 적재 순서 유지
@@ -159,6 +162,51 @@ impl ChainAdapter for TronAdapter {
         to_ts: i64,
     ) -> Result<Vec<TransferRecord>, Error> {
         self.fetch_window(wallet, Some(from_ts * 1000), Some(to_ts * 1000 - 1)).await
+    }
+
+    /// 온체인 현재 잔고: TRX + 보유 TRC-20 (잔고 역산의 닻).
+    /// 토큰 심볼·정밀도는 그 지갑의 해당 토큰 전송 1건에서 얻는다 —
+    /// 전송 이력이 전혀 없는 토큰은 xlsx에 행도 없으므로 생략해도 무방
+    async fn fetch_current_balances(
+        &self,
+        wallet: &str,
+    ) -> Result<std::collections::HashMap<String, f64>, Error> {
+        let mut out = std::collections::HashMap::new();
+        let acc: serde_json::Value =
+            self.get_json(&format!("{API_BASE}/accounts/{wallet}")).await?;
+        let Some(data) = acc.get("data").and_then(|d| d.get(0)) else {
+            return Ok(out); // 미활성 계정
+        };
+        let trx_sun = data.get("balance").and_then(|b| b.as_i64()).unwrap_or(0);
+        out.insert("TRX".into(), trx_sun as f64 / SUN);
+
+        // 보유 TRC-20: [{"컨트랙트주소": "원단위 수량 문자열"}, …] — 과다 호출 방지 상한 10종
+        let holdings: Vec<(String, f64)> = data
+            .get("trc20")
+            .and_then(|t| t.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|obj| obj.as_object())
+                    .flat_map(|m| m.iter())
+                    .filter_map(|(contract, raw)| {
+                        Some((contract.clone(), raw.as_str()?.parse::<f64>().ok()?))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        for (contract, raw) in holdings.iter().take(10) {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            let url = format!(
+                "{API_BASE}/accounts/{wallet}/transactions/trc20?limit=1&contract_address={contract}"
+            );
+            let Ok(page) = self.get_json::<Page<Trc20Tx>>(&url).await else { continue };
+            let Some(t) = page.data.first() else { continue };
+            out.insert(
+                t.token_info.symbol.clone(),
+                raw / 10f64.powi(t.token_info.decimals as i32),
+            );
+        }
+        Ok(out)
     }
 }
 

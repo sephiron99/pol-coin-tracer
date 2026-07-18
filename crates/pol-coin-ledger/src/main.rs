@@ -2,7 +2,7 @@ use chrono::{NaiveDate, Utc};
 use clap::Parser;
 use pol_coin_core::{
     provider::{ChainAdapter, detect_chain, make_adapter},
-    record::{Direction, TransferRecord, annotate_balances, annotate_swaps},
+    record::{Direction, TransferRecord, annotate_balances, annotate_balances_anchored, annotate_swaps},
     settings::{Settings, day_start_utc},
     value_usd::PriceBook,
     xlsx,
@@ -76,16 +76,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
     annotate_swaps(&mut records);
     annotate_balances(&mut records);
+    // 음수 잔고 = 과거 이력 누락 신호(조회 상한 초과 등).
+    // 어댑터가 온체인 현재 잔고를 줄 수 있으면(tron·ton) 그걸 닻으로 뒤에서 역산해 보정
+    if records.iter().any(|r| r.balance.is_some_and(|b| b < 0.0)) {
+        let anchors = adapter
+            .fetch_current_balances(&cli.wallet)
+            .await
+            .unwrap_or_default();
+        if anchors.is_empty() {
+            eprintln!(
+                "경고: 잔고가 음수인 행이 있습니다 — 이력 일부가 누락됐을 수 있습니다\
+                 (EVM 내부 트랜잭션 미반영, 또는 조회 상한 초과)"
+            );
+        } else {
+            annotate_balances_anchored(&mut records, &anchors);
+            eprintln!(
+                "잔고를 온체인 현재 잔고 기준으로 역산해 보정했습니다(과거 이력 잘림) — \
+                 조회 종료일 이후의 거래는 반영되지 않아 오차가 있을 수 있습니다"
+            );
+        }
+    }
     records.retain(|r| {
         let ts = r.time.timestamp();
         ts >= from_ts && ts < to_ts
     });
-    if records.iter().any(|r| r.balance.is_some_and(|b| b < 0.0)) {
-        eprintln!(
-            "경고: 잔고가 음수인 행이 있습니다 — 이력 일부가 누락됐을 수 있습니다\
-             (EVM 내부 트랜잭션 미반영, 또는 조회 상한 초과)"
-        );
-    }
 
     // 최종 대상: 타겟 트랜잭션이 지정되면 그 해시의 레코드들만(수수료 행+토큰 행), 아니면 전체
     let selected: Vec<&TransferRecord> = match &cli.tx {

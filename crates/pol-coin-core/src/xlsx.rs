@@ -56,6 +56,10 @@ fn explorer_prefixes(chain: &str) -> Option<(String, String)> {
             "https://xrpscan.com/account/".into(),
             "https://xrpscan.com/tx/".into(),
         )),
+        "ton" => Some((
+            "https://tonviewer.com/".into(),
+            "https://tonviewer.com/transaction/".into(),
+        )),
         // Tronscan은 `#` 해시 라우팅이라 Excel이 조각을 문서 내 위치로 해석해 링크가 깨짐 → OKLink
         "tron" => Some((
             "https://www.oklink.com/tron/address/".into(),
@@ -80,7 +84,7 @@ mod tests {
         assert_eq!(addr("mainnet").as_deref(), Some("https://etherscan.io/address/"));
         assert_eq!(tx("polygon").as_deref(), Some("https://polygonscan.com/tx/"));
         // Excel은 `#` 이후를 문서 내 위치로 해석하므로 탐색기 URL에 조각(#)이 있으면 안 된다
-        for chain in ["mainnet", "bitcoin", "solana", "xrp", "tron"] {
+        for chain in ["mainnet", "bitcoin", "solana", "xrp", "tron", "ton"] {
             let (a, t) = explorer_prefixes(chain).unwrap();
             assert!(!a.contains('#') && !t.contains('#'), "{chain} URL에 # 포함");
         }

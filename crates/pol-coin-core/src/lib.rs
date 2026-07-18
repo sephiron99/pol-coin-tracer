@@ -4,6 +4,7 @@ pub mod provider;
 pub mod record;
 pub mod settings;
 pub mod solana;
+pub mod ton;
 pub mod tron;
 pub mod value_usd;
 pub mod xlsx;

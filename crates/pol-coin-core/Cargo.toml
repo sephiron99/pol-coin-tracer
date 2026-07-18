@@ -10,6 +10,8 @@ alloy-primitives = "1.6"
 # Tron 주소 변환(hex41 ↔ Base58Check)
 bs58 = "0.5"
 sha2 = "0.10"
+# TON 주소(base64url)·트랜잭션 해시(base64) 디코딩
+base64 = "0.22"
 foundry-block-explorers = "0.24.0"
 rust_xlsxwriter = "0.96.0"
 # ethers = { git = "https://github.com/sephiron99/ethers-rs/" }
@@ -26,4 +28,5 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", default-features = false, features = ["time"] }
 toml = "1.1"
+tonlib-core = "0.26.11"
 
