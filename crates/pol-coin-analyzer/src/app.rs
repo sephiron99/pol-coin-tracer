@@ -5,6 +5,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::os::windows::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -131,6 +132,7 @@ type SubclassProc = unsafe extern "system" fn(
 #[link(name = "user32")]
 unsafe extern "system" {
     fn GetComboBoxInfo(combo: *mut std::ffi::c_void, info: *mut COMBOBOXINFO) -> i32;
+    fn GetKeyState(virtual_key: i32) -> i16;
     fn SendMessageW(hwnd: *mut std::ffi::c_void, msg: u32, wparam: usize, lparam: isize) -> isize;
 }
 
@@ -150,13 +152,30 @@ unsafe extern "system" {
     ) -> isize;
 }
 
+#[link(name = "shell32")]
+unsafe extern "system" {
+    fn ShellExecuteW(
+        hwnd: *mut std::ffi::c_void,
+        operation: *const u16,
+        file: *const u16,
+        parameters: *const u16,
+        directory: *const u16,
+        show_cmd: i32,
+    ) -> isize;
+}
+
 const WM_KEYDOWN: u32 = 0x0100;
+const WM_CHAR: u32 = 0x0102;
+const WM_GETDLGCODE: u32 = 0x0087;
+const VK_ESCAPE: usize = 0x1b;
 const VK_DOWN: usize = 0x28;
+const DLGC_WANTMESSAGE: isize = 0x0004;
 const CB_SHOWDROPDOWN: u32 = 0x014F;
 const CB_GETDROPPEDSTATE: u32 = 0x0157;
 
-/// 콤보 내부 Edit의 서브클래스 프로시저: 목록이 닫혀 있을 때 ↓키면 드롭다운을 연다
-unsafe extern "system" fn history_edit_proc(
+/// Edit의 Esc가 `IsDialogMessage`에서 dialog 취소 명령으로 바뀌지 않게 소비한다.
+/// 콤보 내부 Edit이면 목록이 닫혀 있을 때 ↓키로 드롭다운을 여는 기능도 처리한다.
+unsafe extern "system" fn edit_key_proc(
     hwnd: *mut std::ffi::c_void,
     msg: u32,
     wparam: usize,
@@ -164,7 +183,24 @@ unsafe extern "system" fn history_edit_proc(
     _id: usize,
     combo: usize,
 ) -> isize {
-    if msg == WM_KEYDOWN && wparam == VK_DOWN {
+    // IsDialogMessage가 Esc를 IDCANCEL로 바꾸기 전에 현재 Edit가 직접 처리한다고 알린다.
+    // 다른 키에는 이 플래그를 반환하지 않아 Tab 키 포커스 이동 등은 그대로 유지한다.
+    if msg == WM_GETDLGCODE && unsafe { GetKeyState(VK_ESCAPE as i32) } < 0 {
+        return unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) } | DLGC_WANTMESSAGE;
+    }
+    if msg == WM_KEYDOWN && wparam == VK_ESCAPE {
+        if combo != 0 {
+            let combo = combo as *mut std::ffi::c_void;
+            if unsafe { SendMessageW(combo, CB_GETDROPPEDSTATE, 0, 0) } != 0 {
+                unsafe { SendMessageW(combo, CB_SHOWDROPDOWN, 0, 0) };
+            }
+        }
+        return 0;
+    }
+    if msg == WM_CHAR && wparam == VK_ESCAPE {
+        return 0;
+    }
+    if msg == WM_KEYDOWN && wparam == VK_DOWN && combo != 0 {
         let combo = combo as *mut std::ffi::c_void;
         if unsafe { SendMessageW(combo, CB_GETDROPPEDSTATE, 0, 0) } == 0 {
             unsafe { SendMessageW(combo, CB_SHOWDROPDOWN, 1, 0) };
@@ -191,8 +227,13 @@ fn attach_down_open(cb: &gui::ComboBox) {
     let mut info: COMBOBOXINFO = unsafe { std::mem::zeroed() };
     info.cb_size = std::mem::size_of::<COMBOBOXINFO>() as u32;
     if unsafe { GetComboBoxInfo(combo_ptr, &mut info) } != 0 && !info.hwnd_item.is_null() {
-        unsafe { SetWindowSubclass(info.hwnd_item, history_edit_proc, 1, combo_ptr as usize) };
+        unsafe { SetWindowSubclass(info.hwnd_item, edit_key_proc, 1, combo_ptr as usize) };
     }
+}
+
+/// 일반 Edit에도 Esc 취소 방지 서브클래스를 붙인다.
+fn attach_escape_guard(edit: &gui::Edit) {
+    unsafe { SetWindowSubclass(edit.hwnd().ptr(), edit_key_proc, 1, 0) };
 }
 
 // ── 히스토리 입력칸 ────────────────────────────────────────────────────────
@@ -284,6 +325,80 @@ where
     value
         .parse()
         .map_err(|_| format!("{field}에 올바른 숫자를 입력하세요: {value}"))
+}
+
+/// 출력 파일 경로의 상위 디렉터리를 Windows 탐색기로 연다.
+/// 출력 경로가 비어 있으면 자동 파일명이 저장되는 현재 작업 디렉터리를 사용한다.
+fn open_output_directory(output: &str) -> Result<(), String> {
+    let current = std::env::current_dir()
+        .map_err(|error| format!("현재 작업 디렉터리를 확인할 수 없습니다: {error}"))?;
+    let directory = match optional_string(output.to_owned()) {
+        Some(output) => {
+            let path = PathBuf::from(output);
+            let parent = path
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .unwrap_or_else(|| std::path::Path::new("."));
+            if parent.is_absolute() {
+                parent.to_owned()
+            } else {
+                current.join(parent)
+            }
+        }
+        None => current,
+    };
+    let directory = directory.canonicalize().map_err(|error| {
+        format!(
+            "출력 디렉터리 {}을(를) 찾을 수 없습니다: {error}",
+            directory.display()
+        )
+    })?;
+    let operation: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
+    let directory_wide: Vec<u16> = directory
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            operation.as_ptr(),
+            directory_wide.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            1, // SW_SHOWNORMAL
+        )
+    };
+    if result <= 32 {
+        return Err(format!(
+            "Windows 탐색기를 실행할 수 없습니다(ShellExecuteW 코드 {result})"
+        ));
+    }
+    Ok(())
+}
+
+fn output_folder_button(page: &gui::TabPage, output: HistField) -> gui::Button {
+    let button = gui::Button::new(
+        page,
+        gui::ButtonOpts {
+            text: "폴더 열기",
+            position: gui::dpi(720, 68),
+            width: gui::dpi_x(90),
+            ..Default::default()
+        },
+    );
+    button.on().bn_clicked({
+        let page = page.clone();
+        move || {
+            if let Err(error) = open_output_directory(&output.text()) {
+                let _ = page
+                    .hwnd()
+                    .MessageBox(&error, "출력 폴더 열기 오류", co::MB::ICONERROR);
+            }
+            Ok(())
+        }
+    });
+    button
 }
 
 /// 작업 결과를 Edit 컨트롤용 CRLF 텍스트로 바꾸고 표시 한도를 적용한다.
@@ -416,6 +531,7 @@ impl LedgerTab {
             label(&page, "타겟 tx", 10, 100);
             tx = hist_combo(&page, &h, "ledger_tx", "", 110, 100, 500);
         }
+        let _open_folder_btn = output_folder_button(&page, output.clone());
         let run_btn = gui::Button::new(
             &page,
             gui::ButtonOpts {
@@ -440,10 +556,12 @@ impl LedgerTab {
 
         page.on().wm_create({
             let fields = hist_fields.clone();
+            let out = out.clone();
             move |_| {
                 for f in &fields {
                     attach_down_open(&f.cb);
                 }
+                attach_escape_guard(&out);
                 Ok(0)
             }
         });
@@ -536,6 +654,7 @@ impl TrackerTab {
             label(&page, "타겟 tx", 10, 130);
             tx = hist_combo(&page, &h, "tracker_tx", "", 110, 130, 500);
         }
+        let _open_folder_btn = output_folder_button(&page, output.clone());
         let run_btn = gui::Button::new(
             &page,
             gui::ButtonOpts {
@@ -563,10 +682,12 @@ impl TrackerTab {
 
         page.on().wm_create({
             let fields = hist_fields.clone();
+            let out = out.clone();
             move |_| {
                 for f in &fields {
                     attach_down_open(&f.cb);
                 }
+                attach_escape_guard(&out);
                 Ok(0)
             }
         });

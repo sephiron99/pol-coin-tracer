@@ -91,7 +91,7 @@ cargo run -p pol-coin-tracker -- -w 0xYourWallet... -a USDT --from 2024-01-01 --
 
 ### GUI (pol-coin-analyzer)
 
-Windows에서 거래내역과 자금추적 workflow를 한 실행 파일 안에서 실행합니다. 별도의 CLI 경로나 실행 파일을 지정할 필요가 없습니다. 모든 입력칸은 히스토리 콤보박스(최근 10개, ↓키로 드롭다운)이고, 히스토리는 `%APPDATA%\pol-coin-analyzer\history.tsv`에 저장됩니다(API 키는 보안상 세션 내에서만 유지).
+Windows에서 거래내역과 자금추적 workflow를 한 실행 파일 안에서 실행합니다. 별도의 CLI 경로나 실행 파일을 지정할 필요가 없습니다. 각 탭의 `폴더 열기` 버튼은 출력 XLSX가 저장되는 디렉터리를 Windows 탐색기로 엽니다. 모든 입력칸은 히스토리 콤보박스(최근 10개, ↓키로 드롭다운)이고, 히스토리는 `%APPDATA%\pol-coin-analyzer\history.tsv`에 저장됩니다(API 키는 보안상 세션 내에서만 유지).
 
 ## 출력 XLSX
 

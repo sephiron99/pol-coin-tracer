@@ -218,12 +218,16 @@ WSL에서 GUI 스모크 테스트를 `timeout`으로 종료하면 Windows 프로
 - API 키 콤보 히스토리는 세션 안에서만 유지하고 `%APPDATA%` 파일에 저장하지 않는다.
 - WinSafe 0.0.28은 창당 마지막 user event 등록만 실행하므로 `wm_create` 핸들러를
   같은 창에 여러 번 등록하지 않는다.
+- WinSafe의 `IsDialogMessage`가 Edit의 `Esc`를 dialog 취소로 처리하지 않도록 Edit
+  서브클래스의 `WM_GETDLGCODE`/`Esc` 방어를 유지한다.
 - 클래식 콤보박스는 생성 높이가 드롭다운 전체 높이다. 생성 후 `SetWindowPos`로
   충분한 목록 높이를 확보하는 로직을 유지한다.
 - 이 크레이트는 32비트 타겟이다. WinSafe 0.0.28 COM 파일 대화상자는 Rust ABI
   vtable 때문에 스택을 손상시킬 수 있으므로 사용하지 않는다.
 - workflow는 워커 스레드의 Tokio 런타임에서 실행하고, 실행 중 버튼 비활성과 출력
   크기 제한을 유지한다.
+- `폴더 열기`는 출력 XLSX 경로의 상위 디렉터리를 Windows Shell로 열며, 자동
+  파일명을 쓸 때는 현재 작업 디렉터리를 연다.
 
 ## 보안과 설정
 
