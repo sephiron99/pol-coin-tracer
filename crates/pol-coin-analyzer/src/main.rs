@@ -1,4 +1,4 @@
-//! pol-coin-analyzer — ledger·tracker를 실행하는 Windows GUI (winsafe)
+//! pol-coin-analyzer — ledger·tracker 기능을 내장한 Windows GUI (winsafe)
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 

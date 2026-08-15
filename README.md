@@ -9,7 +9,7 @@
 | `pol-coin-core` | 라이브러리 | 체인 어댑터, 중립 레코드, 시세 조회, XLSX 출력 |
 | `pol-coin-ledger` | CLI | 거래내역 조회 → '거래내역' 시트 출력 |
 | `pol-coin-tracker` | CLI | 자산 분산 경로 BFS 추적 → '자금추적' 시트 출력 |
-| `pol-coin-analyzer` | GUI (Windows 전용) | 위 두 CLI를 탭 UI로 실행 |
+| `pol-coin-analyzer` | GUI (Windows 전용) | 거래내역·자금추적 기능을 내장한 단독 실행 파일 |
 
 ## 지원 체인
 
@@ -43,7 +43,7 @@ GUI(`pol-coin-analyzer`)는 Windows 전용(WinSafe)으로 `i686-pc-windows-msvc`
 cd crates/pol-coin-analyzer && cargo build --release   # --target 불필요
 ```
 
-WSL에서 MSVC 링크가 필요하면 [msvc-wsl-rust](https://github.com/strickczq/msvc-wsl-rust) 링커를 워크스페이스 루트 `.cargo/config.toml`에 설정하세요. 리눅스에서는 GUI가 안내문 스텁으로 컴파일되어 워크스페이스 빌드·테스트가 유지됩니다.
+배포할 때는 생성된 `pol-coin-analyzer.exe`만 있으면 되며 `pol-coin-ledger.exe`, `pol-coin-tracker.exe`, Visual C++ 재배포 패키지는 필요하지 않습니다. WSL에서 MSVC 링크가 필요하면 [msvc-wsl-rust](https://github.com/strickczq/msvc-wsl-rust) 링커를 워크스페이스 루트 `.cargo/config.toml`에 설정하세요. 리눅스에서는 GUI가 안내문 스텁으로 컴파일되어 워크스페이스 빌드·테스트가 유지됩니다.
 
 ## 사용법
 
@@ -91,7 +91,7 @@ cargo run -p pol-coin-tracker -- -w 0xYourWallet... -a USDT --from 2024-01-01 --
 
 ### GUI (pol-coin-analyzer)
 
-Windows에서 두 CLI를 탭 UI로 실행합니다. 실행파일은 GUI와 같은 폴더에서 자동 탐색하며 '찾기…' 대화상자로 지정할 수도 있습니다. 모든 입력칸은 히스토리 콤보박스(최근 10개, ↓키로 드롭다운)이고, 히스토리는 `%APPDATA%\pol-coin-analyzer\history.tsv`에 저장됩니다(API 키는 보안상 세션 내에서만 유지).
+Windows에서 거래내역과 자금추적 workflow를 한 실행 파일 안에서 실행합니다. 별도의 CLI 경로나 실행 파일을 지정할 필요가 없습니다. 모든 입력칸은 히스토리 콤보박스(최근 10개, ↓키로 드롭다운)이고, 히스토리는 `%APPDATA%\pol-coin-analyzer\history.tsv`에 저장됩니다(API 키는 보안상 세션 내에서만 유지).
 
 ## 출력 XLSX
 

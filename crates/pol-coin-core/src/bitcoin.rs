@@ -170,7 +170,11 @@ fn to_record(tx: &EsploraTx, wallet: &str) -> Option<TransferRecord> {
             from,
             to: Some(wallet.into()),
             amount: sats_to_btc(received - spent),
-            note: if coinbase { "코인베이스(채굴)".into() } else { String::new() },
+            note: if coinbase {
+                "코인베이스(채굴)".into()
+            } else {
+                String::new()
+            },
             ..base
         })
     } else {
@@ -206,7 +210,9 @@ mod tests {
     #[test]
     fn incoming_transfer() {
         let t = tx(
-            vec![Vin { prevout: Some(vout("보낸이", 100_000)) }],
+            vec![Vin {
+                prevout: Some(vout("보낸이", 100_000)),
+            }],
             vec![vout(W, 90_000), vout("보낸이", 9_000)],
             1_000,
         );
@@ -221,7 +227,9 @@ mod tests {
     fn outgoing_transfer_separates_fee() {
         // 지갑이 100,000 넣고 거스름돈 59,000 회수, 수수료 1,000 → 상대에게 40,000
         let t = tx(
-            vec![Vin { prevout: Some(vout(W, 100_000)) }],
+            vec![Vin {
+                prevout: Some(vout(W, 100_000)),
+            }],
             vec![vout("상대", 40_000), vout(W, 59_000)],
             1_000,
         );

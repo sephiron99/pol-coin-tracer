@@ -30,8 +30,10 @@ const MAX_PAGES: usize = 10;
 const NANOTON: f64 = 1e9;
 /// 메타데이터가 오프체인 URI라 심볼이 비는 주요 jetton (마스터 raw 주소 → 심볼)
 /// USDT 마스터는 toncenter 실조회로 확인(tether.to 메타데이터 URI)
-const KNOWN_JETTONS: [(&str, &str); 1] =
-    [("0:b113a994b5024a16719f69139328eb759596c38a25f59028b146fecdc3621dfe", "USDT")];
+const KNOWN_JETTONS: [(&str, &str); 1] = [(
+    "0:b113a994b5024a16719f69139328eb759596c38a25f59028b146fecdc3621dfe",
+    "USDT",
+)];
 
 pub struct TonAdapter {
     client: reqwest::Client,
@@ -45,7 +47,9 @@ impl TonAdapter {
             client: reqwest::Client::builder()
                 .timeout(std::time::Duration::from_secs(30))
                 .build()?,
-            api_key: std::env::var("TONCENTER_API_KEY").ok().filter(|k| !k.is_empty()),
+            api_key: std::env::var("TONCENTER_API_KEY")
+                .ok()
+                .filter(|k| !k.is_empty()),
         })
     }
 
@@ -111,8 +115,7 @@ impl TonAdapter {
         from_ts: Option<i64>,
         to_ts: Option<i64>,
     ) -> Result<Vec<TransferRecord>, Error> {
-        let addr = TonAddress::from_str(wallet)
-            .map_err(|e| format!("TON 주소 형식 오류: {e}"))?;
+        let addr = TonAddress::from_str(wallet).map_err(|e| format!("TON 주소 형식 오류: {e}"))?;
         let wallet_raw = addr.to_hex().to_ascii_lowercase();
         let window = |url: String| {
             let mut u = url;
@@ -129,8 +132,14 @@ impl TonAdapter {
         // 최신부터 내림차순으로 받아(상한 초과 시 과거가 잘리도록 — 비트코인·EVM과 동일한 방향) 뒤집는다
         let mut txs: Vec<TonTx> = self
             .paginate(
-                &window(format!("{API_BASE}/transactions?account={wallet}&sort=desc")),
-                |v| serde_json::from_value::<TxResp>(v).ok().map(|r| r.transactions),
+                &window(format!(
+                    "{API_BASE}/transactions?account={wallet}&sort=desc"
+                )),
+                |v| {
+                    serde_json::from_value::<TxResp>(v)
+                        .ok()
+                        .map(|r| r.transactions)
+                },
                 "트랜잭션",
             )
             .await?;
@@ -149,7 +158,11 @@ impl TonAdapter {
                 &window(format!(
                     "{API_BASE}/jetton/transfers?owner_address={wallet}&sort=desc"
                 )),
-                |v| serde_json::from_value::<JettonResp>(v).ok().map(|r| r.jetton_transfers),
+                |v| {
+                    serde_json::from_value::<JettonResp>(v)
+                        .ok()
+                        .map(|r| r.jetton_transfers)
+                },
                 "Jetton 전송",
             )
             .await?;
@@ -189,7 +202,10 @@ impl TonAdapter {
         let Ok(resp) = self.get_json::<MastersResp>(&url).await else {
             return (fallback_symbol, 9);
         };
-        let content = resp.jetton_masters.first().and_then(|m| m.jetton_content.clone());
+        let content = resp
+            .jetton_masters
+            .first()
+            .and_then(|m| m.jetton_content.clone());
         let symbol = content
             .as_ref()
             .and_then(|c| c.get("symbol").and_then(|s| s.as_str()).map(String::from))
@@ -197,7 +213,11 @@ impl TonAdapter {
         let decimals = content
             .as_ref()
             .and_then(|c| c.get("decimals"))
-            .and_then(|d| d.as_str().and_then(|s| s.parse().ok()).or(d.as_u64().map(|n| n as u32)))
+            .and_then(|d| {
+                d.as_str()
+                    .and_then(|s| s.parse().ok())
+                    .or(d.as_u64().map(|n| n as u32))
+            })
             .unwrap_or(9); // jetton 표준 기본값
         (symbol, decimals)
     }
@@ -216,7 +236,8 @@ impl ChainAdapter for TonAdapter {
         from_ts: i64,
         to_ts: i64,
     ) -> Result<Vec<TransferRecord>, Error> {
-        self.fetch_window(wallet, (from_ts > 0).then_some(from_ts), Some(to_ts - 1)).await
+        self.fetch_window(wallet, (from_ts > 0).then_some(from_ts), Some(to_ts - 1))
+            .await
     }
 
     /// 온체인 현재 잔고: TON + 보유 jetton (잔고 역산의 닻). 과다 호출 방지 상한 10종
@@ -226,20 +247,21 @@ impl ChainAdapter for TonAdapter {
     ) -> Result<std::collections::HashMap<String, f64>, Error> {
         let mut out = std::collections::HashMap::new();
         let st: serde_json::Value = self
-            .get_json(&format!("{API_BASE}/accountStates?address={wallet}&include_boc=false"))
+            .get_json(&format!(
+                "{API_BASE}/accountStates?address={wallet}&include_boc=false"
+            ))
             .await?;
         let Some(acc) = st.get("accounts").and_then(|a| a.get(0)) else {
             return Ok(out);
         };
-        let nano = acc
-            .get("balance")
-            .map(json_num)
-            .unwrap_or(0.0);
+        let nano = acc.get("balance").map(json_num).unwrap_or(0.0);
         out.insert("TON".into(), nano / NANOTON);
 
         tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
         let jw: serde_json::Value = self
-            .get_json(&format!("{API_BASE}/jetton/wallets?owner_address={wallet}&limit=50"))
+            .get_json(&format!(
+                "{API_BASE}/jetton/wallets?owner_address={wallet}&limit=50"
+            ))
             .await?;
         let wallets = jw
             .get("jetton_wallets")
@@ -403,7 +425,11 @@ fn tx_to_records(tx: &TonTx, wallet_raw: &str, wallet_display: &str) -> Vec<Tran
                 from: m.source.as_deref().map(raw_to_friendly),
                 to: Some(wallet_display.into()),
                 amount: value / NANOTON,
-                note: if m.bounced == Some(true) { "바운스 반환".into() } else { String::new() },
+                note: if m.bounced == Some(true) {
+                    "바운스 반환".into()
+                } else {
+                    String::new()
+                },
                 ..base.clone()
             });
         }
@@ -444,8 +470,10 @@ fn jetton_to_record(
         return None;
     };
     let master = t.jetton_master.to_ascii_lowercase();
-    let (symbol, decimals) =
-        meta.get(&master).cloned().unwrap_or_else(|| (raw_to_friendly(&master), 9));
+    let (symbol, decimals) = meta
+        .get(&master)
+        .cloned()
+        .unwrap_or_else(|| (raw_to_friendly(&master), 9));
     Some(TransferRecord {
         time: DateTime::from_timestamp(t.transaction_now, 0)?,
         direction,
@@ -476,7 +504,10 @@ mod tests {
     #[test]
     fn address_conversion() {
         assert_eq!(
-            TonAddress::from_str(W_EQ).unwrap().to_hex().to_ascii_lowercase(),
+            TonAddress::from_str(W_EQ)
+                .unwrap()
+                .to_hex()
+                .to_ascii_lowercase(),
             W_RAW
         );
         assert_eq!(raw_to_friendly(W_RAW), W_EQ);

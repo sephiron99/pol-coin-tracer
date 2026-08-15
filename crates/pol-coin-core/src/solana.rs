@@ -66,7 +66,9 @@ impl ChainAdapter for SolanaAdapter {
 
         let mut records = Vec::new();
         for (i, s) in sigs.iter().enumerate() {
-            let Some(sig) = s["signature"].as_str() else { continue };
+            let Some(sig) = s["signature"].as_str() else {
+                continue;
+            };
             if i > 0 {
                 tokio::time::sleep(std::time::Duration::from_millis(150)).await;
             }
@@ -95,7 +97,9 @@ fn mint_symbol(mint: &str) -> Option<&'static str> {
 
 /// getTransaction 결과 하나 → 레코드들 (SOL 변화 0~1행 + SPL mint별 0~n행)
 fn tx_to_records(tx: &Value, wallet: &str) -> Vec<TransferRecord> {
-    let Some(time) = tx["blockTime"].as_i64().and_then(|t| DateTime::from_timestamp(t, 0))
+    let Some(time) = tx["blockTime"]
+        .as_i64()
+        .and_then(|t| DateTime::from_timestamp(t, 0))
     else {
         return Vec::new();
     };
@@ -108,8 +112,12 @@ fn tx_to_records(tx: &Value, wallet: &str) -> Vec<TransferRecord> {
         .as_array()
         .cloned()
         .unwrap_or_default();
-    let wallet_idx = keys.iter().position(|k| k["pubkey"].as_str() == Some(wallet));
-    let is_payer = keys.first().is_some_and(|k| k["pubkey"].as_str() == Some(wallet));
+    let wallet_idx = keys
+        .iter()
+        .position(|k| k["pubkey"].as_str() == Some(wallet));
+    let is_payer = keys
+        .first()
+        .is_some_and(|k| k["pubkey"].as_str() == Some(wallet));
     let failed = !meta["err"].is_null();
     let note_failed = if failed { "실패" } else { "" };
 
@@ -132,7 +140,11 @@ fn tx_to_records(tx: &Value, wallet: &str) -> Vec<TransferRecord> {
     if let Some(i) = wallet_idx {
         let pre = meta["preBalances"][i].as_i64().unwrap_or(0);
         let post = meta["postBalances"][i].as_i64().unwrap_or(0);
-        let fee = if is_payer { meta["fee"].as_i64().unwrap_or(0) } else { 0 };
+        let fee = if is_payer {
+            meta["fee"].as_i64().unwrap_or(0)
+        } else {
+            0
+        };
         let transferred = post - pre + fee; // 수수료를 제외한 순변화 (라마포트)
         if transferred != 0 || fee > 0 {
             let lamports = |v: i64| v as f64 / 1e9;
@@ -156,12 +168,17 @@ fn tx_to_records(tx: &Value, wallet: &str) -> Vec<TransferRecord> {
 
     // SPL 토큰: mint별 (원시수량, decimals) 델타
     let mut deltas: HashMap<String, (i128, u32)> = HashMap::new();
-    for (list, sign) in [(&meta["preTokenBalances"], -1i128), (&meta["postTokenBalances"], 1i128)] {
+    for (list, sign) in [
+        (&meta["preTokenBalances"], -1i128),
+        (&meta["postTokenBalances"], 1i128),
+    ] {
         for b in list.as_array().map(|a| a.as_slice()).unwrap_or_default() {
             if b["owner"].as_str() != Some(wallet) {
                 continue;
             }
-            let Some(mint) = b["mint"].as_str() else { continue };
+            let Some(mint) = b["mint"].as_str() else {
+                continue;
+            };
             let raw: i128 = b["uiTokenAmount"]["amount"]
                 .as_str()
                 .and_then(|s| s.parse().ok())

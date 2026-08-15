@@ -6,3 +6,7 @@
 
 [build]
 target = "i686-pc-windows-msvc"
+
+# Visual C++ 재배포 패키지 없이 exe 하나만 배포할 수 있도록 CRT를 정적 링크한다.
+[target.i686-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

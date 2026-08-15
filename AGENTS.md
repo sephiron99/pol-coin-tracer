@@ -15,10 +15,10 @@
 ## 워크스페이스 구조
 
 - `crates/pol-coin-core`: 체인 어댑터, 공통 레코드, 시세, XLSX 출력
-- `crates/pol-coin-ledger`: 거래내역 조회 CLI
-- `crates/pol-coin-tracker`: 자금 흐름 BFS 추적 CLI
-- `crates/pol-coin-analyzer`: Windows 전용 WinSafe GUI. 비 Windows에서는 스텁
-  `main`만 빌드한다.
+- `crates/pol-coin-ledger`: 거래내역 조회 workflow 라이브러리와 CLI
+- `crates/pol-coin-tracker`: 자금 흐름 BFS workflow 라이브러리와 CLI
+- `crates/pol-coin-analyzer`: 두 workflow를 직접 호출하는 Windows 전용 WinSafe
+  GUI. 비 Windows에서는 스텁 `main`만 빌드한다.
 
 핵심 모듈은 다음과 같다.
 
@@ -144,6 +144,8 @@ WSL에서 GUI 스모크 테스트를 `timeout`으로 종료하면 Windows 프로
 ### EVM
 
 - Etherscan V2의 일반, ERC-20, 내부 트랜잭션을 모두 병합한다.
+- Etherscan V2는 `reqwest`로 직접 호출한다. Windows MSVC 교차 빌드에서 C 암호화
+  provider를 요구하는 의존성을 다시 추가하지 않는다.
 - 내부 트랜잭션은 스왑 결과와 컨트랙트 경유 네이티브 이동에 필수다. 실패 또는
   0값 내부 이동은 제외한다.
 - 수수료는 기준지갑이 개시한 일반 트랜잭션 행에 한 번만 기록한다.
@@ -208,18 +210,20 @@ WSL에서 GUI 스모크 테스트를 `timeout`으로 종료하면 Windows 프로
 
 ## GUI 규칙
 
-- GUI는 두 CLI를 별도 프로세스로 실행하는 얇은 래퍼다. 도메인 로직을 GUI에
-  복제하지 않는다.
+- GUI는 `pol-coin-ledger`와 `pol-coin-tracker`의 라이브러리 API를 워커 스레드에서
+  직접 호출한다. 별도 CLI 실행 파일에 의존하거나 도메인 로직을 GUI에 복제하지
+  않는다.
+- 배포물은 `pol-coin-analyzer.exe` 하나만으로 거래내역·자금추적 기능이 동작해야
+  한다. `crt-static` 설정을 유지해 Visual C++ 재배포 패키지도 요구하지 않는다.
 - API 키 콤보 히스토리는 세션 안에서만 유지하고 `%APPDATA%` 파일에 저장하지 않는다.
 - WinSafe 0.0.28은 창당 마지막 user event 등록만 실행하므로 `wm_create` 핸들러를
   같은 창에 여러 번 등록하지 않는다.
 - 클래식 콤보박스는 생성 높이가 드롭다운 전체 높이다. 생성 후 `SetWindowPos`로
   충분한 목록 높이를 확보하는 로직을 유지한다.
 - 이 크레이트는 32비트 타겟이다. WinSafe 0.0.28 COM 파일 대화상자는 Rust ABI
-  vtable 때문에 스택을 손상시킬 수 있으므로 사용하지 않는다. 파일 선택은 현재의
-  `GetOpenFileNameW` FFI 방식을 유지한다.
-- CLI 실행은 `CREATE_NO_WINDOW` 워커 스레드에서 수행하고, 실행 중 버튼 비활성과
-  출력 크기 제한을 유지한다.
+  vtable 때문에 스택을 손상시킬 수 있으므로 사용하지 않는다.
+- workflow는 워커 스레드의 Tokio 런타임에서 실행하고, 실행 중 버튼 비활성과 출력
+  크기 제한을 유지한다.
 
 ## 보안과 설정
 

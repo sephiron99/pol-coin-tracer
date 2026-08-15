@@ -38,8 +38,16 @@ pub fn annotate_swaps(records: &mut [TransferRecord]) {
     let labels: HashMap<String, String> = groups
         .into_iter()
         .filter_map(|(hash, assets)| {
-            let outs: Vec<_> = assets.iter().filter(|(_, n)| *n < 0.0).map(|(a, _)| a.clone()).collect();
-            let ins: Vec<_> = assets.iter().filter(|(_, n)| *n > 0.0).map(|(a, _)| a.clone()).collect();
+            let outs: Vec<_> = assets
+                .iter()
+                .filter(|(_, n)| *n < 0.0)
+                .map(|(a, _)| a.clone())
+                .collect();
+            let ins: Vec<_> = assets
+                .iter()
+                .filter(|(_, n)| *n > 0.0)
+                .map(|(a, _)| a.clone())
+                .collect();
             (!outs.is_empty() && !ins.is_empty()).then(|| {
                 let label = format!("스왑({}→{})", outs.join(","), ins.join(","));
                 (hash, label)
@@ -163,7 +171,13 @@ mod tests {
     use super::*;
     use chrono::Utc;
 
-    fn rec(hash: &str, direction: Direction, asset: &str, amount: f64, note: &str) -> TransferRecord {
+    fn rec(
+        hash: &str,
+        direction: Direction,
+        asset: &str,
+        amount: f64,
+        note: &str,
+    ) -> TransferRecord {
         TransferRecord {
             time: Utc::now(),
             direction,
@@ -183,12 +197,26 @@ mod tests {
     fn anchored_balances_walk_backward_from_onchain() {
         // tron 체인(네이티브 TRX): 이력이 잘려 앞부분이 없는 상황을 가정
         let mut records = vec![
-            TransferRecord { chain: "tron".into(), fee: Some(1.0), ..rec("h1", Direction::Out, "TRX", 10.0, "") },
-            TransferRecord { chain: "tron".into(), fee: Some(2.0), ..rec("h2", Direction::Out, "USDT", 50.0, "") },
-            TransferRecord { chain: "tron".into(), ..rec("h3", Direction::In, "TRX", 5.0, "") },
+            TransferRecord {
+                chain: "tron".into(),
+                fee: Some(1.0),
+                ..rec("h1", Direction::Out, "TRX", 10.0, "")
+            },
+            TransferRecord {
+                chain: "tron".into(),
+                fee: Some(2.0),
+                ..rec("h2", Direction::Out, "USDT", 50.0, "")
+            },
+            TransferRecord {
+                chain: "tron".into(),
+                ..rec("h3", Direction::In, "TRX", 5.0, "")
+            },
         ];
         // 온체인 현재 잔고: TRX 100, USDT 30
-        let anchors = std::collections::HashMap::from([("TRX".to_string(), 100.0), ("USDT".to_string(), 30.0)]);
+        let anchors = std::collections::HashMap::from([
+            ("TRX".to_string(), 100.0),
+            ("USDT".to_string(), 30.0),
+        ]);
         annotate_balances_anchored(&mut records, &anchors);
         // 마지막 행(h3) 직후 = 닻 그대로
         assert_eq!(records[2].balance, Some(100.0));
@@ -228,7 +256,13 @@ mod tests {
     }
 
     /// 잔고 테스트용 — 체인·수수료를 지정할 수 있는 레코드
-    fn rec_fee(chain: &str, direction: Direction, asset: &str, amount: f64, fee: Option<f64>) -> TransferRecord {
+    fn rec_fee(
+        chain: &str,
+        direction: Direction,
+        asset: &str,
+        amount: f64,
+        fee: Option<f64>,
+    ) -> TransferRecord {
         TransferRecord {
             chain: chain.into(),
             fee,
@@ -241,7 +275,13 @@ mod tests {
         // 받은 만큼 그대로 내보내면 f64 오차 없이 0으로 보여야 함
         let mut records = vec![
             rec_fee("bitcoin", Direction::In, "BTC", 0.08378158, None),
-            rec_fee("bitcoin", Direction::Out, "BTC", 0.08377874, Some(0.00000284)),
+            rec_fee(
+                "bitcoin",
+                Direction::Out,
+                "BTC",
+                0.08377874,
+                Some(0.00000284),
+            ),
         ];
         annotate_balances(&mut records);
         assert_eq!(records[1].balance, Some(0.0));

@@ -12,7 +12,6 @@ bs58 = "0.5"
 sha2 = "0.10"
 # TON 주소(base64url)·트랜잭션 해시(base64) 디코딩
 base64 = "0.22"
-foundry-block-explorers = "0.24.0"
 rust_xlsxwriter = "0.96.0"
 # ethers = { git = "https://github.com/sephiron99/ethers-rs/" }
 # # Ethers' async features rely upon the Tokio async runtime.
@@ -23,10 +22,16 @@ rust_xlsxwriter = "0.96.0"
 # ethers-core = { git = "https://github.com/sephiron99/ethers-rs/" }
 chrono = { version = "0.4.45", features = ["serde"] }
 chrono-tz = { version = "0.10.4", features = ["serde"] }
-reqwest = { version = "0.13", features = ["json"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", default-features = false, features = ["time"] }
 toml = "1.1"
 tonlib-core = "0.26.11"
 
+# WSL→MSVC 교차 빌드에서는 C crypto provider 없이 Windows SChannel을 사용한다.
+[target.'cfg(windows)'.dependencies]
+reqwest = { version = "0.13", default-features = false, features = ["json", "query", "native-tls-no-alpn"] }
+
+[target.'cfg(not(windows))'.dependencies]
+reqwest = { version = "0.13", default-features = false, features = ["json", "query", "rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }

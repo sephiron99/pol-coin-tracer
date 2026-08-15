@@ -84,7 +84,11 @@ pub async fn trace<A: ChainAdapter>(
         }
 
         // 금액 내림차순 상위 max_children — 초과분은 마지막 자식 행 비고에 표기
-        outs.sort_by(|a, b| b.amount.partial_cmp(&a.amount).unwrap_or(std::cmp::Ordering::Equal));
+        outs.sort_by(|a, b| {
+            b.amount
+                .partial_cmp(&a.amount)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
         let skipped = outs.len().saturating_sub(p.max_children);
         outs.truncate(p.max_children);
 
@@ -188,7 +192,13 @@ mod tests {
     async fn tree_numbering_depth_cut_and_order() {
         let adapter = MockAdapter(HashMap::from([
             // 루트 A: B로 100(큰 쪽 → 1), C로 50(→ 2)
-            ("A".into(), vec![out("A", "B", "USDT", 100.0, 10, ""), out("A", "C", "USDT", 50.0, 20, "")]),
+            (
+                "A".into(),
+                vec![
+                    out("A", "B", "USDT", 100.0, 10, ""),
+                    out("A", "C", "USDT", 50.0, 20, ""),
+                ],
+            ),
             // B: 수신(10) 이후 D로 30 → 1-1
             ("B".into(), vec![out("B", "D", "USDT", 30.0, 30, "")]),
             // D: depth 2 컷 — 조회되지 않아야 함
@@ -244,7 +254,10 @@ mod tests {
     async fn root_tx_limits_first_generation() {
         let adapter = MockAdapter(HashMap::from([(
             "A".into(),
-            vec![out("A", "B", "USDT", 100.0, 10, ""), out("A", "C", "USDT", 200.0, 20, "")],
+            vec![
+                out("A", "B", "USDT", 100.0, 10, ""),
+                out("A", "C", "USDT", 200.0, 20, ""),
+            ],
         )]));
         let mut p = params(1, 10);
         p.root_tx = Some("A-B-10".into()); // out()의 해시 형식
@@ -256,9 +269,15 @@ mod tests {
     #[tokio::test]
     async fn token_identity_blocks_fake_symbol() {
         let adapter = MockAdapter(HashMap::from([
-            ("A".into(), vec![out("A", "B", "USDT", 100.0, 10, "ERC-20(0x진짜)")]),
+            (
+                "A".into(),
+                vec![out("A", "B", "USDT", 100.0, 10, "ERC-20(0x진짜)")],
+            ),
             // B의 USDT는 다른 컨트랙트(위조 심볼) — 추적하면 안 됨
-            ("B".into(), vec![out("B", "C", "USDT", 100.0, 20, "ERC-20(0x가짜)")]),
+            (
+                "B".into(),
+                vec![out("B", "C", "USDT", 100.0, 20, "ERC-20(0x가짜)")],
+            ),
         ]));
         let rows = trace(&adapter, "A", &params(5, 10)).await.unwrap();
         assert_eq!(rows.len(), 1);

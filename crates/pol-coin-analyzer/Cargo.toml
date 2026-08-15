@@ -7,4 +7,8 @@ edition = "2024"
 
 # Windows 전용 GUI — 리눅스에서는 스텁 main만 컴파일됨 (workspace 빌드 유지용)
 [target.'cfg(windows)'.dependencies]
+chrono = "0.4"
+pol-coin-ledger = { path = "../pol-coin-ledger" }
+pol-coin-tracker = { path = "../pol-coin-tracker" }
+tokio = { version = "1.52.3", features = ["rt-multi-thread"] }
 winsafe = { version = "0.0.28", features = ["gui"] }

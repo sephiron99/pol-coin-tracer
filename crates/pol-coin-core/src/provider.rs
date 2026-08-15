@@ -47,13 +47,17 @@ pub fn detect_chain(wallet: &str) -> &'static str {
         && is_base58(wallet);
     let btc_bech32 = wallet.starts_with("bc1")
         && (14..=74).contains(&wallet.len())
-        && wallet.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
+        && wallet
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
     let xrp = wallet.starts_with('r') && (25..=35).contains(&wallet.len()) && is_base58(wallet);
     let tron = wallet.starts_with('T') && wallet.len() == 34 && is_base58(wallet);
     // TON 사용자 친화 주소: EQ/UQ 시작 base64url 48자
     let ton = (wallet.starts_with("EQ") || wallet.starts_with("UQ"))
         && wallet.len() == 48
-        && wallet.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+        && wallet
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
     let solana = (36..=44).contains(&wallet.len()) && is_base58(wallet);
     if btc_legacy || btc_bech32 {
         "bitcoin"
@@ -150,9 +154,13 @@ pub fn make_adapter(chain: &str, api_key: Option<String>) -> Result<AnyAdapter, 
         evm => {
             let chain: alloy_chains::Chain =
                 evm.parse().map_err(|_| format!("알 수 없는 체인: {evm}"))?;
-            let api_key =
-                api_key.ok_or("EVM 체인 조회에는 --api-key(env: ETHERSCAN_API_KEY)가 필요합니다")?;
-            Ok(AnyAdapter::Evm(crate::evm::EvmAdapter::new(chain, api_key)?))
+            let api_key = api_key
+                .or_else(|| std::env::var("ETHERSCAN_API_KEY").ok())
+                .filter(|key| !key.trim().is_empty())
+                .ok_or("EVM 체인 조회에는 --api-key(env: ETHERSCAN_API_KEY)가 필요합니다")?;
+            Ok(AnyAdapter::Evm(crate::evm::EvmAdapter::new(
+                chain, api_key,
+            )?))
         }
     }
 }
@@ -164,24 +172,48 @@ mod tests {
     #[test]
     fn detect_chain_from_address_format() {
         // EVM 주소 → mainnet
-        assert_eq!(detect_chain("0x1111111111111111111111111111111111111111"), "mainnet");
+        assert_eq!(
+            detect_chain("0x1111111111111111111111111111111111111111"),
+            "mainnet"
+        );
         // 비트코인: P2SH(3…), legacy(1…), bech32(bc1…)
-        assert_eq!(detect_chain("35BpUGMm4Cod9dVWwdTJK1A4RDsCE3zTVC"), "bitcoin");
-        assert_eq!(detect_chain("1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa"), "bitcoin");
-        assert_eq!(detect_chain("bc1qrdjhf99fap7cpchhf72393ny6tket5tctp46w2"), "bitcoin");
+        assert_eq!(
+            detect_chain("35BpUGMm4Cod9dVWwdTJK1A4RDsCE3zTVC"),
+            "bitcoin"
+        );
+        assert_eq!(
+            detect_chain("1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa"),
+            "bitcoin"
+        );
+        assert_eq!(
+            detect_chain("bc1qrdjhf99fap7cpchhf72393ny6tket5tctp46w2"),
+            "bitcoin"
+        );
         // 솔라나 pubkey: Base58 36~44자
-        assert_eq!(detect_chain("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"), "solana");
+        assert_eq!(
+            detect_chain("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"),
+            "solana"
+        );
         // XRP 클래식 주소: r 시작 Base58 25~35자
         assert_eq!(detect_chain("rN7n7otQDd6FczFgLdSqtcsAUxDkw6fzRH"), "xrp");
         // Tron: T 시작 Base58 34자
         assert_eq!(detect_chain("TNPeeaaFB7K9cmo4uQpcU32zGK8G1NYqeL"), "tron");
         // TON: EQ/UQ 시작 base64url 48자
-        assert_eq!(detect_chain("EQAYqo4u7VF0fa4DPAebk4g9lBytj2VFny7pzXR0trjtXQaO"), "ton");
-        assert_eq!(detect_chain("UQAYqo4u7VF0fa4DPAebk4g9lBytj2VFny7pzXR0trjtXVtL"), "ton");
+        assert_eq!(
+            detect_chain("EQAYqo4u7VF0fa4DPAebk4g9lBytj2VFny7pzXR0trjtXQaO"),
+            "ton"
+        );
+        assert_eq!(
+            detect_chain("UQAYqo4u7VF0fa4DPAebk4g9lBytj2VFny7pzXR0trjtXVtL"),
+            "ton"
+        );
         // 애매한 입력은 기존 기본값 mainnet 유지
         assert_eq!(detect_chain("hello"), "mainnet");
         assert_eq!(detect_chain("30OIl0000000000000000000000000000"), "mainnet"); // Base58 위반 문자
         // EVM 42자는 솔라나 길이 범위(36~44)에 들지만 '0'이 Base58 위반이라 걸리지 않음
-        assert_eq!(detect_chain("0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045"), "mainnet");
+        assert_eq!(
+            detect_chain("0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045"),
+            "mainnet"
+        );
     }
 }

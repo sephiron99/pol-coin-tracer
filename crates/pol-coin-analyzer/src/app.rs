@@ -1,14 +1,16 @@
-//! GUI 본체 — ledger/tracker 탭에서 옵션을 입력받아 CLI 인자로 변환해 실행하고,
-//! 표준출력+표준에러를 출력 영역(textarea)에 표시한다.
+//! GUI 본체 — ledger/tracker 탭에서 입력받은 옵션으로 내장 workflow를 실행하고,
+//! 결과를 출력 영역(textarea)에 표시한다.
 //! 모든 입력칸은 히스토리 콤보박스(최근 10개, ↓키로 드롭다운)이며
 //! 히스토리는 %APPDATA%\pol-coin-analyzer\history.tsv에 저장 (API 키는 세션 내에서만)
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::process::Command;
 use std::rc::Rc;
 
+use chrono::NaiveDate;
+use pol_coin_ledger::LedgerOptions;
+use pol_coin_tracker::TrackerOptions;
 use winsafe::{self as w, co, gui, prelude::*};
 
 /// 멀티라인 Edit의 표시 한도 — 초과분은 잘라내고 안내를 붙인다
@@ -25,109 +27,6 @@ pub fn run() {
             co::MB::ICONERROR,
         );
     }
-}
-
-/// GUI 실행파일과 같은 디렉터리에서 실행파일을 찾고, 없으면 이름만(PATH 탐색)
-fn default_exe(name: &str) -> String {
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.join(format!("{name}.exe"))))
-        .filter(|p| p.exists())
-        .map(|p| p.display().to_string())
-        .unwrap_or_else(|| format!("{name}.exe"))
-}
-
-// 파일 열기 대화상자는 comdlg32의 GetOpenFileNameW를 직접 선언해 쓴다.
-// winsafe 0.0.28의 COM(IFileOpenDialog)은 vtable을 Rust ABI `fn` 포인터로 선언해서
-// 32비트 타겟(stdcall)에서는 첫 vtable 호출부터 스택이 깨져 즉사(0xC0000005)한다.
-#[repr(C)]
-struct OPENFILENAMEW {
-    l_struct_size: u32,
-    hwnd_owner: *mut std::ffi::c_void,
-    h_instance: *mut std::ffi::c_void,
-    lpstr_filter: *const u16,
-    lpstr_custom_filter: *mut u16,
-    n_max_cust_filter: u32,
-    n_filter_index: u32,
-    lpstr_file: *mut u16,
-    n_max_file: u32,
-    lpstr_file_title: *mut u16,
-    n_max_file_title: u32,
-    lpstr_initial_dir: *const u16,
-    lpstr_title: *const u16,
-    flags: u32,
-    n_file_offset: u16,
-    n_file_extension: u16,
-    lpstr_def_ext: *const u16,
-    l_cust_data: isize,
-    lpfn_hook: *const std::ffi::c_void,
-    lp_template_name: *const u16,
-    pv_reserved: *mut std::ffi::c_void,
-    dw_reserved: u32,
-    flags_ex: u32,
-}
-
-#[link(name = "comdlg32")]
-unsafe extern "system" {
-    fn GetOpenFileNameW(ofn: *mut OPENFILENAMEW) -> i32;
-    fn CommDlgExtendedError() -> u32;
-}
-
-const OFN_HIDEREADONLY: u32 = 0x0000_0004;
-const OFN_NOCHANGEDIR: u32 = 0x0000_0008; // 대화상자가 앱 CWD를 바꾸지 않게 (상대경로 실행 보호)
-const OFN_PATHMUSTEXIST: u32 = 0x0000_0800;
-const OFN_FILEMUSTEXIST: u32 = 0x0000_1000;
-const OFN_EXPLORER: u32 = 0x0008_0000;
-
-/// 파일 선택 대화상자를 띄워 선택한 경로를 반환 (취소하면 None)
-fn open_file_dialog(
-    hwnd_owner: &w::HWND,
-    title: &str,
-    filter: &[(&str, &str)],
-) -> w::AnyResult<Option<String>> {
-    let mut filter_buf: Vec<u16> = Vec::new();
-    for (desc, pattern) in filter {
-        filter_buf.extend(desc.encode_utf16());
-        filter_buf.push(0);
-        filter_buf.extend(pattern.encode_utf16());
-        filter_buf.push(0);
-    }
-    filter_buf.push(0); // 필터 목록은 이중 NUL로 종료
-    let title_buf: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
-    let mut file_buf = vec![0u16; 4096];
-
-    let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
-    ofn.l_struct_size = std::mem::size_of::<OPENFILENAMEW>() as u32;
-    ofn.hwnd_owner = hwnd_owner.ptr();
-    ofn.lpstr_filter = filter_buf.as_ptr();
-    ofn.n_filter_index = 1;
-    ofn.lpstr_file = file_buf.as_mut_ptr();
-    ofn.n_max_file = file_buf.len() as u32;
-    ofn.lpstr_title = title_buf.as_ptr();
-    ofn.flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR;
-
-    if unsafe { GetOpenFileNameW(&mut ofn) } != 0 {
-        let len = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
-        Ok(Some(String::from_utf16_lossy(&file_buf[..len])))
-    } else {
-        match unsafe { CommDlgExtendedError() } {
-            0 => Ok(None), // 사용자가 취소
-            e => Err(format!("파일 대화상자 오류 (CommDlgExtendedError=0x{e:X})").into()),
-        }
-    }
-}
-
-/// 파일 선택 대화상자를 띄워 선택한 .exe 경로를 대상 입력칸에 넣는다 (취소하면 그대로)
-fn browse_exe(wnd: &gui::WindowMain, target: &HistField) -> w::AnyResult<()> {
-    let picked = open_file_dialog(
-        wnd.hwnd(),
-        "실행파일 선택",
-        &[("실행파일 (*.exe)", "*.exe"), ("모든 파일 (*.*)", "*.*")],
-    )?;
-    if let Some(path) = picked {
-        target.set_text(&path);
-    }
-    Ok(())
 }
 
 // ── 입력 히스토리 ──────────────────────────────────────────────────────────
@@ -237,8 +136,18 @@ unsafe extern "system" {
 
 #[link(name = "comctl32")]
 unsafe extern "system" {
-    fn SetWindowSubclass(hwnd: *mut std::ffi::c_void, pfn: SubclassProc, id: usize, ref_data: usize) -> i32;
-    fn DefSubclassProc(hwnd: *mut std::ffi::c_void, msg: u32, wparam: usize, lparam: isize) -> isize;
+    fn SetWindowSubclass(
+        hwnd: *mut std::ffi::c_void,
+        pfn: SubclassProc,
+        id: usize,
+        ref_data: usize,
+    ) -> i32;
+    fn DefSubclassProc(
+        hwnd: *mut std::ffi::c_void,
+        msg: u32,
+        wparam: usize,
+        lparam: isize,
+    ) -> isize;
 }
 
 const WM_KEYDOWN: u32 = 0x0100;
@@ -345,42 +254,45 @@ fn hist_combo(
 
 // ── 실행 ──────────────────────────────────────────────────────────────────
 
-/// 값이 비어 있지 않으면 "--flag 값"을 인자 목록에 추가
-fn push_opt(args: &mut Vec<String>, flag: &str, value: &str) {
-    let v = value.trim();
-    if !v.is_empty() {
-        args.push(flag.to_owned());
-        args.push(v.to_owned());
-    }
+fn optional_string(value: String) -> Option<String> {
+    let value = value.trim();
+    (!value.is_empty()).then(|| value.to_owned())
 }
 
-/// 실행파일을 돌리고 stdout+stderr를 Edit 컨트롤용 CRLF 텍스트로 합침
-fn run_command(exe: &str, args: &[String]) -> String {
-    let mut cmd = Command::new(exe.trim());
-    cmd.args(args);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW — 콘솔창 생성 억제
-    }
+fn required_string(value: String, field: &str) -> Result<String, String> {
+    optional_string(value).ok_or_else(|| format!("{field}을(를) 입력하세요"))
+}
 
-    let header = format!("> {} {}\r\n\r\n", exe.trim(), args.join(" "));
-    let body = match cmd.output() {
-        Ok(out) => {
-            let mut s = String::new();
-            s.push_str(&String::from_utf8_lossy(&out.stdout));
-            if !out.stderr.is_empty() {
-                s.push_str("\n--- 경고/오류 ---\n");
-                s.push_str(&String::from_utf8_lossy(&out.stderr));
-            }
-            if !out.status.success() {
-                s.push_str(&format!("\n(종료 코드: {})", out.status));
-            }
-            s
-        }
-        Err(e) => format!("실행 실패: {e}\n실행파일 경로를 확인하세요."),
+fn optional_date(value: String, field: &str) -> Result<Option<NaiveDate>, String> {
+    optional_string(value)
+        .map(|value| {
+            NaiveDate::parse_from_str(&value, "%Y-%m-%d")
+                .map_err(|_| format!("{field}은(는) YYYY-MM-DD 형식이어야 합니다: {value}"))
+        })
+        .transpose()
+}
+
+fn required_date(value: String, field: &str) -> Result<NaiveDate, String> {
+    optional_date(value, field)?.ok_or_else(|| format!("{field}을(를) 입력하세요"))
+}
+
+fn required_number<T>(value: String, field: &str) -> Result<T, String>
+where
+    T: std::str::FromStr,
+{
+    let value = required_string(value, field)?;
+    value
+        .parse()
+        .map_err(|_| format!("{field}에 올바른 숫자를 입력하세요: {value}"))
+}
+
+/// 작업 결과를 Edit 컨트롤용 CRLF 텍스트로 바꾸고 표시 한도를 적용한다.
+fn format_output(result: Result<String, String>) -> String {
+    let body = match result {
+        Ok(message) => message,
+        Err(error) => format!("오류: {error}"),
     };
-    let mut text = header + &body.replace('\n', "\r\n");
+    let mut text = body.replace('\n', "\r\n");
     if text.len() > OUTPUT_LIMIT {
         let mut cut = OUTPUT_LIMIT;
         while !text.is_char_boundary(cut) {
@@ -392,14 +304,17 @@ fn run_command(exe: &str, args: &[String]) -> String {
     text
 }
 
-/// 워커 스레드에서 실행하고 완료되면 UI 스레드에서 출력 Edit·버튼을 갱신
-fn spawn_run(page: &gui::TabPage, btn: &gui::Button, out: &gui::Edit, exe: String, args: Vec<String>) {
+/// 내장 workflow를 워커 스레드에서 실행하고 UI 스레드에서 출력 Edit·버튼을 갱신한다.
+fn spawn_run<F>(page: &gui::TabPage, btn: &gui::Button, out: &gui::Edit, job: F)
+where
+    F: FnOnce() -> Result<String, String> + Send + 'static,
+{
     let _ = out.set_text("실행 중…");
     btn.hwnd().EnableWindow(false);
 
     let (page2, btn2, out2) = (page.clone(), btn.clone(), out.clone());
     page.spawn_thread(move || {
-        let text = run_command(&exe, &args);
+        let text = format_output(job());
         let (btn3, out3) = (btn2.clone(), out2.clone());
         page2.run_ui_thread(move || {
             let _ = out3.set_text(&text);
@@ -413,7 +328,11 @@ fn spawn_run(page: &gui::TabPage, btn: &gui::Button, out: &gui::Edit, exe: Strin
 fn label(parent: &(impl GuiParent + 'static), text: &str, x: i32, y: i32) -> gui::Label {
     gui::Label::new(
         parent,
-        gui::LabelOpts { text, position: gui::dpi(x, y + 3), ..Default::default() },
+        gui::LabelOpts {
+            text,
+            position: gui::dpi(x, y + 3),
+            ..Default::default()
+        },
     )
 }
 
@@ -448,67 +367,13 @@ impl MainWindow {
             ..Default::default()
         });
 
-        // 상단 공통: 실행파일 경로 (기본값 = GUI와 같은 디렉터리, 수정 가능)
-        let (ledger_exe, tracker_exe);
-        {
-            let h = hist.borrow();
-            label(&wnd, "ledger 실행파일", 10, 10);
-            ledger_exe = hist_combo(&wnd, &h, "ledger_exe", &default_exe("pol-coin-ledger"), 110, 10, 255);
-            label(&wnd, "tracker 실행파일", 425, 10);
-            tracker_exe = hist_combo(&wnd, &h, "tracker_exe", &default_exe("pol-coin-tracker"), 530, 10, 255);
-        }
-        let ledger_browse = gui::Button::new(
-            &wnd,
-            gui::ButtonOpts { text: "찾기…", position: gui::dpi(370, 8), width: gui::dpi_x(45), ..Default::default() },
-        );
-        let tracker_browse = gui::Button::new(
-            &wnd,
-            gui::ButtonOpts { text: "찾기…", position: gui::dpi(790, 8), width: gui::dpi_x(45), ..Default::default() },
-        );
-        // 핸들러가 Err를 반환하면 winsafe가 앱을 종료시키므로 오류는 여기서 표시하고 삼킨다
-        ledger_browse.on().bn_clicked({
-            let (wnd, field) = (wnd.clone(), ledger_exe.clone());
-            move || {
-                if let Err(e) = browse_exe(&wnd, &field) {
-                    let _ = wnd.hwnd().MessageBox(
-                        &format!("파일 선택 대화상자 오류: {e}"),
-                        "pol-coin-analyzer",
-                        co::MB::ICONERROR,
-                    );
-                }
-                Ok(())
-            }
-        });
-        tracker_browse.on().bn_clicked({
-            let (wnd, field) = (wnd.clone(), tracker_exe.clone());
-            move || {
-                if let Err(e) = browse_exe(&wnd, &field) {
-                    let _ = wnd.hwnd().MessageBox(
-                        &format!("파일 선택 대화상자 오류: {e}"),
-                        "pol-coin-analyzer",
-                        co::MB::ICONERROR,
-                    );
-                }
-                Ok(())
-            }
-        });
-        // ↓키 드롭다운 부착 — user wm_create는 창당 마지막 1개만 실행되므로 창별로 일괄 등록
-        wnd.on().wm_create({
-            let (e1, e2) = (ledger_exe.clone(), tracker_exe.clone());
-            move |_| {
-                attach_down_open(&e1.cb);
-                attach_down_open(&e2.cb);
-                Ok(0)
-            }
-        });
-
-        let ledger = LedgerTab::new(&wnd, ledger_exe.clone(), hist.clone());
-        let tracker = TrackerTab::new(&wnd, tracker_exe.clone(), hist.clone());
+        let ledger = LedgerTab::new(&wnd, hist.clone());
+        let tracker = TrackerTab::new(&wnd, hist.clone());
         let tab = gui::Tab::new(
             &wnd,
             gui::TabOpts {
-                position: gui::dpi(10, 42),
-                size: gui::dpi(830, 648),
+                position: gui::dpi(10, 10),
+                size: gui::dpi(830, 680),
                 pages: &[
                     ("거래내역 (ledger)", ledger.page.clone()),
                     ("자금추적 (tracker)", tracker.page.clone()),
@@ -529,7 +394,7 @@ struct LedgerTab {
 }
 
 impl LedgerTab {
-    fn new(parent: &(impl GuiParent + 'static), exe: HistField, hist: Rc<RefCell<History>>) -> Self {
+    fn new(parent: &(impl GuiParent + 'static), hist: Rc<RefCell<History>>) -> Self {
         let page = gui::TabPage::new(parent, gui::TabPageOpts::default());
 
         let (wallet, chain, api_key, from, to, output, tx);
@@ -553,20 +418,28 @@ impl LedgerTab {
         }
         let run_btn = gui::Button::new(
             &page,
-            gui::ButtonOpts { text: "실행", position: gui::dpi(640, 98), width: gui::dpi_x(90), ..Default::default() },
+            gui::ButtonOpts {
+                text: "실행",
+                position: gui::dpi(640, 98),
+                width: gui::dpi_x(90),
+                ..Default::default()
+            },
         );
         let out = output_edit(&page, 135, 455);
 
-        // 이 페이지 소속 입력칸 (↓키 부착용) / exe 포함 목록 (히스토리 갱신용)
-        let page_fields = vec![
-            wallet.clone(), chain.clone(), api_key.clone(), from.clone(),
-            to.clone(), output.clone(), tx.clone(),
+        // 이 페이지 소속 입력칸 (↓키 부착과 히스토리 갱신용)
+        let hist_fields = vec![
+            wallet.clone(),
+            chain.clone(),
+            api_key.clone(),
+            from.clone(),
+            to.clone(),
+            output.clone(),
+            tx.clone(),
         ];
-        let mut hist_fields = page_fields.clone();
-        hist_fields.push(exe.clone());
 
         page.on().wm_create({
-            let fields = page_fields;
+            let fields = hist_fields.clone();
             move |_| {
                 for f in &fields {
                     attach_down_open(&f.cb);
@@ -592,15 +465,34 @@ impl LedgerTab {
                         f.reload(&h);
                     }
                 }
-                let mut args = Vec::new();
-                push_opt(&mut args, "-w", &wallet.text());
-                push_opt(&mut args, "-c", &chain.text());
-                push_opt(&mut args, "-k", &api_key.text());
-                push_opt(&mut args, "--from", &from.text());
-                push_opt(&mut args, "--to", &to.text());
-                push_opt(&mut args, "-t", &tx.text());
-                push_opt(&mut args, "-o", &output.text());
-                spawn_run(&page, &run_btn2, &out, exe.text(), args);
+                let values = (
+                    wallet.text(),
+                    chain.text(),
+                    api_key.text(),
+                    from.text(),
+                    to.text(),
+                    output.text(),
+                    tx.text(),
+                );
+                spawn_run(&page, &run_btn2, &out, move || {
+                    let options = LedgerOptions {
+                        wallet: required_string(values.0, "지갑주소")?,
+                        chain: optional_string(values.1),
+                        api_key: optional_string(values.2),
+                        from: optional_date(values.3, "시작일")?,
+                        to: optional_date(values.4, "종료일")?,
+                        output: optional_string(values.5).map(PathBuf::from),
+                        tx: optional_string(values.6),
+                    };
+                    let runtime = tokio::runtime::Builder::new_multi_thread()
+                        .enable_all()
+                        .build()
+                        .map_err(|error| format!("비동기 런타임 생성 실패: {error}"))?;
+                    let report = runtime
+                        .block_on(pol_coin_ledger::run(options))
+                        .map_err(|error| error.to_string())?;
+                    Ok(format!("거래내역 작업 완료\n\n{report}"))
+                });
                 Ok(())
             }
         });
@@ -615,7 +507,7 @@ struct TrackerTab {
 }
 
 impl TrackerTab {
-    fn new(parent: &(impl GuiParent + 'static), exe: HistField, hist: Rc<RefCell<History>>) -> Self {
+    fn new(parent: &(impl GuiParent + 'static), hist: Rc<RefCell<History>>) -> Self {
         let page = gui::TabPage::new(parent, gui::TabPageOpts::default());
 
         let (wallet, asset, chain, api_key, from, to, output, depth, max_children, max_wallets, tx);
@@ -646,20 +538,31 @@ impl TrackerTab {
         }
         let run_btn = gui::Button::new(
             &page,
-            gui::ButtonOpts { text: "실행", position: gui::dpi(640, 128), width: gui::dpi_x(90), ..Default::default() },
+            gui::ButtonOpts {
+                text: "실행",
+                position: gui::dpi(640, 128),
+                width: gui::dpi_x(90),
+                ..Default::default()
+            },
         );
         let out = output_edit(&page, 165, 425);
 
-        let page_fields = vec![
-            wallet.clone(), asset.clone(), chain.clone(), api_key.clone(), from.clone(),
-            to.clone(), output.clone(), depth.clone(), max_children.clone(),
-            max_wallets.clone(), tx.clone(),
+        let hist_fields = vec![
+            wallet.clone(),
+            asset.clone(),
+            chain.clone(),
+            api_key.clone(),
+            from.clone(),
+            to.clone(),
+            output.clone(),
+            depth.clone(),
+            max_children.clone(),
+            max_wallets.clone(),
+            tx.clone(),
         ];
-        let mut hist_fields = page_fields.clone();
-        hist_fields.push(exe.clone());
 
         page.on().wm_create({
-            let fields = page_fields;
+            let fields = hist_fields.clone();
             move |_| {
                 for f in &fields {
                     attach_down_open(&f.cb);
@@ -685,19 +588,42 @@ impl TrackerTab {
                         f.reload(&h);
                     }
                 }
-                let mut args = Vec::new();
-                push_opt(&mut args, "-w", &wallet.text());
-                push_opt(&mut args, "-a", &asset.text());
-                push_opt(&mut args, "-c", &chain.text());
-                push_opt(&mut args, "-k", &api_key.text());
-                push_opt(&mut args, "--from", &from.text());
-                push_opt(&mut args, "--to", &to.text());
-                push_opt(&mut args, "--depth", &depth.text());
-                push_opt(&mut args, "--max-children", &max_children.text());
-                push_opt(&mut args, "--max-wallets", &max_wallets.text());
-                push_opt(&mut args, "-t", &tx.text());
-                push_opt(&mut args, "-o", &output.text());
-                spawn_run(&page, &run_btn2, &out, exe.text(), args);
+                let values = (
+                    wallet.text(),
+                    asset.text(),
+                    chain.text(),
+                    api_key.text(),
+                    from.text(),
+                    to.text(),
+                    output.text(),
+                    depth.text(),
+                    max_children.text(),
+                    max_wallets.text(),
+                    tx.text(),
+                );
+                spawn_run(&page, &run_btn2, &out, move || {
+                    let options = TrackerOptions {
+                        wallet: required_string(values.0, "지갑주소")?,
+                        asset: required_string(values.1, "자산")?,
+                        chain: optional_string(values.2),
+                        api_key: optional_string(values.3),
+                        from: required_date(values.4, "시작일")?,
+                        to: optional_date(values.5, "종료일")?,
+                        output: optional_string(values.6).map(PathBuf::from),
+                        depth: required_number(values.7, "깊이")?,
+                        max_children: required_number(values.8, "자식 상한")?,
+                        max_wallets: required_number(values.9, "지갑 상한")?,
+                        tx: optional_string(values.10),
+                    };
+                    let runtime = tokio::runtime::Builder::new_multi_thread()
+                        .enable_all()
+                        .build()
+                        .map_err(|error| format!("비동기 런타임 생성 실패: {error}"))?;
+                    let report = runtime
+                        .block_on(pol_coin_tracker::run(options))
+                        .map_err(|error| error.to_string())?;
+                    Ok(format!("자금추적 작업 완료\n\n{report}"))
+                });
                 Ok(())
             }
         });

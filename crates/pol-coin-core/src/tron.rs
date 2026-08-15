@@ -35,7 +35,9 @@ impl TronAdapter {
             client: reqwest::Client::builder()
                 .timeout(std::time::Duration::from_secs(30))
                 .build()?,
-            api_key: std::env::var("TRONGRID_API_KEY").ok().filter(|k| !k.is_empty()),
+            api_key: std::env::var("TRONGRID_API_KEY")
+                .ok()
+                .filter(|k| !k.is_empty()),
         })
     }
 
@@ -161,7 +163,8 @@ impl ChainAdapter for TronAdapter {
         from_ts: i64,
         to_ts: i64,
     ) -> Result<Vec<TransferRecord>, Error> {
-        self.fetch_window(wallet, Some(from_ts * 1000), Some(to_ts * 1000 - 1)).await
+        self.fetch_window(wallet, Some(from_ts * 1000), Some(to_ts * 1000 - 1))
+            .await
     }
 
     /// 온체인 현재 잔고: TRX + 보유 TRC-20 (잔고 역산의 닻).
@@ -172,8 +175,9 @@ impl ChainAdapter for TronAdapter {
         wallet: &str,
     ) -> Result<std::collections::HashMap<String, f64>, Error> {
         let mut out = std::collections::HashMap::new();
-        let acc: serde_json::Value =
-            self.get_json(&format!("{API_BASE}/accounts/{wallet}")).await?;
+        let acc: serde_json::Value = self
+            .get_json(&format!("{API_BASE}/accounts/{wallet}"))
+            .await?;
         let Some(data) = acc.get("data").and_then(|d| d.get(0)) else {
             return Ok(out); // 미활성 계정
         };
@@ -199,7 +203,9 @@ impl ChainAdapter for TronAdapter {
             let url = format!(
                 "{API_BASE}/accounts/{wallet}/transactions/trc20?limit=1&contract_address={contract}"
             );
-            let Ok(page) = self.get_json::<Page<Trc20Tx>>(&url).await else { continue };
+            let Ok(page) = self.get_json::<Page<Trc20Tx>>(&url).await else {
+                continue;
+            };
             let Some(t) = page.data.first() else { continue };
             out.insert(
                 t.token_info.symbol.clone(),
@@ -434,7 +440,11 @@ fn tx_to_records(tx: &TronTx, wallet_hex: &str, wallet_b58: &str) -> Vec<Transfe
         if value_sun <= 0 {
             continue;
         }
-        let from = itx.from_address.as_deref().unwrap_or("").to_ascii_lowercase();
+        let from = itx
+            .from_address
+            .as_deref()
+            .unwrap_or("")
+            .to_ascii_lowercase();
         let to = itx.to_address.as_deref().unwrap_or("").to_ascii_lowercase();
         let direction = if to == wallet_hex {
             Direction::In

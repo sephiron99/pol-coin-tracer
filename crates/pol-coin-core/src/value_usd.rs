@@ -215,7 +215,10 @@ mod tests {
         let json = r#"[[1651017600000,"2809.68","2919.87","2794.46","2888.96","488951.24",1651103999999,"1401317315.55",669916,"246670.35","706994610.70","0"]]"#;
         let rows: Vec<Vec<serde_json::Value>> = serde_json::from_str(json).unwrap();
         assert_eq!(rows[0][0].as_i64(), Some(1651017600000));
-        assert_eq!(rows[0][4].as_str().unwrap().parse::<f64>().unwrap(), 2888.96);
+        assert_eq!(
+            rows[0][4].as_str().unwrap().parse::<f64>().unwrap(),
+            2888.96
+        );
     }
 
     #[test]

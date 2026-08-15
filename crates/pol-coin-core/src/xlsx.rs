@@ -81,15 +81,27 @@ mod tests {
     fn explorer_prefixes_per_chain() {
         let addr = |c: &str| explorer_prefixes(c).map(|(a, _)| a);
         let tx = |c: &str| explorer_prefixes(c).map(|(_, t)| t);
-        assert_eq!(addr("mainnet").as_deref(), Some("https://etherscan.io/address/"));
-        assert_eq!(tx("polygon").as_deref(), Some("https://polygonscan.com/tx/"));
+        assert_eq!(
+            addr("mainnet").as_deref(),
+            Some("https://etherscan.io/address/")
+        );
+        assert_eq!(
+            tx("polygon").as_deref(),
+            Some("https://polygonscan.com/tx/")
+        );
         // Excel은 `#` 이후를 문서 내 위치로 해석하므로 탐색기 URL에 조각(#)이 있으면 안 된다
         for chain in ["mainnet", "bitcoin", "solana", "xrp", "tron", "ton"] {
             let (a, t) = explorer_prefixes(chain).unwrap();
             assert!(!a.contains('#') && !t.contains('#'), "{chain} URL에 # 포함");
         }
-        assert_eq!(addr("bitcoin").as_deref(), Some("https://mempool.space/address/"));
-        assert_eq!(addr("solana").as_deref(), Some("https://solscan.io/account/"));
+        assert_eq!(
+            addr("bitcoin").as_deref(),
+            Some("https://mempool.space/address/")
+        );
+        assert_eq!(
+            addr("solana").as_deref(),
+            Some("https://solscan.io/account/")
+        );
         assert_eq!(tx("xrp").as_deref(), Some("https://xrpscan.com/tx/"));
         assert_eq!(explorer_prefixes("알수없는체인"), None);
     }
@@ -211,7 +223,13 @@ pub fn write_trace(
     // 루트 행: 추적 시작점 식별 (수량·시각 등은 빈 칸)
     sheet.write(1, 0, "0")?;
     let root_addr_prefix = explorer_prefixes(chain);
-    write_linked(sheet, 1, 3, root_wallet, root_addr_prefix.as_ref().map(|(a, _)| a.as_str()))?;
+    write_linked(
+        sheet,
+        1,
+        3,
+        root_wallet,
+        root_addr_prefix.as_ref().map(|(a, _)| a.as_str()),
+    )?;
     sheet.write(1, 9, asset)?;
     sheet.write(1, 13, chain)?;
     sheet.write(1, 16, "추적 루트")?;
@@ -254,9 +272,18 @@ fn write_manual(workbook: &mut Workbook) -> Result<(), XlsxError> {
             "일련번호",
             "거래내역: 행 번호(숫자). 자금추적: 계층 번호(텍스트) — 셀 형식 규칙의 예외",
         ),
-        ("종류(입금 or 출금)", "기준지갑이 보낸 쪽이면 출금, 받은 쪽이면 입금"),
-        ("지갑명의자", "기준지갑 명의자 — 아직 데이터 소스가 없어 빈 칸"),
-        ("보낸지갑주소/명의자", "자산을 보낸(나간) 지갑. 종류=출금이면 기준지갑의 정보가 들어감"),
+        (
+            "종류(입금 or 출금)",
+            "기준지갑이 보낸 쪽이면 출금, 받은 쪽이면 입금",
+        ),
+        (
+            "지갑명의자",
+            "기준지갑 명의자 — 아직 데이터 소스가 없어 빈 칸",
+        ),
+        (
+            "보낸지갑주소/명의자",
+            "자산을 보낸(나간) 지갑. 종류=출금이면 기준지갑의 정보가 들어감",
+        ),
         (
             "받은지갑주소/명의자",
             "자산을 받은(들어온) 지갑. 종류=입금이면 기준지갑의 정보가 들어감. \
@@ -270,7 +297,10 @@ fn write_manual(workbook: &mut Workbook) -> Result<(), XlsxError> {
             "코인/토큰종류",
             "네이티브 코인 또는 ERC-20 토큰 심볼. 심볼은 위조될 수 있으므로 토큰은 비고의 컨트랙트 주소로 확인",
         ),
-        ("수량", "코인/토큰 단위 수량 (숫자, f64 근사 — 15유효자리 초과분은 반올림)"),
+        (
+            "수량",
+            "코인/토큰 단위 수량 (숫자, f64 근사 — 15유효자리 초과분은 반올림)",
+        ),
         (
             "KRW가치",
             "수량 × 거래일(UTC) USD 종가 × 당일 USD/KRW 환율 (숫자). 시세 없는 토큰(미상장·스캠)은 빈 칸",
@@ -282,7 +312,10 @@ fn write_manual(workbook: &mut Workbook) -> Result<(), XlsxError> {
              주의: EVM은 내부 트랜잭션(컨트랙트 경유 네이티브 코인 이동)을 아직 반영하지 않아 \
              네이티브 코인 잔고가 실제와 다를 수 있음",
         ),
-        ("블록체인이름", "조회한 체인 (예: mainnet, polygon, bitcoin)"),
+        (
+            "블록체인이름",
+            "조회한 체인 (예: mainnet, polygon, bitcoin)",
+        ),
         (
             "Fee",
             "트랜잭션 수수료, 네이티브 코인 단위 (숫자). EVM 토큰 행은 같은 해시의 일반 행에 이미 있어 빈 칸, \

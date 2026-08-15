@@ -68,7 +68,9 @@ impl ChainAdapter for XrpAdapter {
             if let Some(m) = &marker {
                 params["marker"] = m.clone();
             }
-            let v = self.rpc(&json!({"method": "account_tx", "params": [params]})).await?;
+            let v = self
+                .rpc(&json!({"method": "account_tx", "params": [params]}))
+                .await?;
             if let Some(page) = v["result"]["transactions"].as_array() {
                 items.extend(page.iter().cloned());
             }
@@ -77,14 +79,19 @@ impl ChainAdapter for XrpAdapter {
                 break;
             }
             if items.len() >= MAX_TXS {
-                eprintln!("경고: 트랜잭션이 많아 최신 {}건까지만 조회합니다", items.len());
+                eprintln!(
+                    "경고: 트랜잭션이 많아 최신 {}건까지만 조회합니다",
+                    items.len()
+                );
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         }
 
-        let mut records: Vec<TransferRecord> =
-            items.iter().flat_map(|i| item_to_records(i, wallet)).collect();
+        let mut records: Vec<TransferRecord> = items
+            .iter()
+            .flat_map(|i| item_to_records(i, wallet))
+            .collect();
         records.sort_by_key(|r| r.time); // 최신순 응답을 시간 오름차순으로
         Ok(records)
     }
@@ -93,7 +100,11 @@ impl ChainAdapter for XrpAdapter {
 /// 드롭 문자열(XRP) 또는 IOU 객체 → (자산 심볼, 수량, 비고)
 fn parse_amount(v: &Value) -> Option<(String, f64, String)> {
     if let Some(drops) = v.as_str() {
-        return Some(("XRP".into(), drops.parse::<f64>().ok()? / 1e6, String::new()));
+        return Some((
+            "XRP".into(),
+            drops.parse::<f64>().ok()? / 1e6,
+            String::new(),
+        ));
     }
     let value: f64 = v["value"].as_str()?.parse().ok()?;
     let currency = currency_code(v["currency"].as_str()?);
@@ -131,7 +142,11 @@ fn currency_code(c: &str) -> String {
 /// 반환: (자산 심볼, 변화량 — 입금 +/출금 −, IOU 발행자 — XRP는 빈 문자열)
 fn balance_changes(meta: &Value, wallet: &str) -> Vec<(String, f64, String)> {
     let mut changes = Vec::new();
-    for node in meta["AffectedNodes"].as_array().map(|a| a.as_slice()).unwrap_or_default() {
+    for node in meta["AffectedNodes"]
+        .as_array()
+        .map(|a| a.as_slice())
+        .unwrap_or_default()
+    {
         let (inner, created) = if !node["ModifiedNode"].is_null() {
             (&node["ModifiedNode"], false)
         } else if !node["CreatedNode"].is_null() {
@@ -141,14 +156,23 @@ fn balance_changes(meta: &Value, wallet: &str) -> Vec<(String, f64, String)> {
         } else {
             continue;
         };
-        let fields = if created { &inner["NewFields"] } else { &inner["FinalFields"] };
+        let fields = if created {
+            &inner["NewFields"]
+        } else {
+            &inner["FinalFields"]
+        };
 
         match inner["LedgerEntryType"].as_str() {
             // XRP 잔액: 기준지갑의 AccountRoot
             Some("AccountRoot") if fields["Account"].as_str() == Some(wallet) => {
-                let parse_drops =
-                    |v: &Value| v.as_str().and_then(|s| s.parse::<f64>().ok()).map(|d| d / 1e6);
-                let Some(fin) = parse_drops(&fields["Balance"]) else { continue };
+                let parse_drops = |v: &Value| {
+                    v.as_str()
+                        .and_then(|s| s.parse::<f64>().ok())
+                        .map(|d| d / 1e6)
+                };
+                let Some(fin) = parse_drops(&fields["Balance"]) else {
+                    continue;
+                };
                 let prev = if created {
                     0.0
                 } else {
@@ -175,7 +199,9 @@ fn balance_changes(meta: &Value, wallet: &str) -> Vec<(String, f64, String)> {
                 };
                 let parse_value =
                     |v: &Value| v["value"].as_str().and_then(|s| s.parse::<f64>().ok());
-                let Some(fin) = parse_value(&fields["Balance"]) else { continue };
+                let Some(fin) = parse_value(&fields["Balance"]) else {
+                    continue;
+                };
                 let prev = if created {
                     0.0
                 } else {
@@ -392,7 +418,10 @@ mod tests {
     #[test]
     fn hex_currency_decodes_to_ascii() {
         // "RLUSD" 패딩된 160비트 hex
-        assert_eq!(currency_code("524C555344000000000000000000000000000000"), "RLUSD");
+        assert_eq!(
+            currency_code("524C555344000000000000000000000000000000"),
+            "RLUSD"
+        );
         assert_eq!(currency_code("USD"), "USD");
     }
 
@@ -436,10 +465,16 @@ mod tests {
         });
         let r = item_to_records(&item, W);
         assert_eq!(r.len(), 2);
-        assert_eq!((r[0].asset.as_str(), r[0].direction), ("XRP", Direction::Out));
+        assert_eq!(
+            (r[0].asset.as_str(), r[0].direction),
+            ("XRP", Direction::Out)
+        );
         assert!((r[0].amount - 50.0).abs() < 1e-9); // 수수료 분리 후 50 XRP
         assert_eq!(r[0].fee, Some(0.000012));
-        assert_eq!((r[1].asset.as_str(), r[1].direction), ("USD", Direction::In));
+        assert_eq!(
+            (r[1].asset.as_str(), r[1].direction),
+            ("USD", Direction::In)
+        );
         assert_eq!(r[1].amount, 25.0);
         assert_eq!(r[1].fee, None); // 수수료는 첫 행에만
         assert!(r[1].note.contains("IOU(발행자 r게이트웨이)"));
@@ -464,10 +499,16 @@ mod tests {
         });
         let r = item_to_records(&item, W);
         assert_eq!(r.len(), 2);
-        assert_eq!((r[0].asset.as_str(), r[0].direction), ("XRP", Direction::In));
+        assert_eq!(
+            (r[0].asset.as_str(), r[0].direction),
+            ("XRP", Direction::In)
+        );
         assert_eq!(r[0].amount, 10.0);
         assert_eq!(r[0].fee, None); // 수수료는 상대 부담
-        assert_eq!((r[1].asset.as_str(), r[1].direction), ("USD", Direction::Out));
+        assert_eq!(
+            (r[1].asset.as_str(), r[1].direction),
+            ("USD", Direction::Out)
+        );
         assert_eq!(r[1].amount, 2.0);
     }
 }

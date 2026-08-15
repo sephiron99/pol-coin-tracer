@@ -38,7 +38,7 @@
 ### 환경
 
 - `pol-coin-analyzer.exe`
-- 같은 디렉터리의 `pol-coin-ledger.exe`
+- 별도 `pol-coin-ledger.exe` 없이 GUI 단독 실행이 되는지 확인
 - EVM 테스트용 `ETHERSCAN_API_KEY`
 - XLSX를 열 수 있는 Excel 또는 LibreOffice
 - `setting.toml`의 타임존 확인
