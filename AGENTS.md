@@ -30,6 +30,11 @@
 - `xlsx.rs`: ledger/tracker XLSX와 설명서 시트 생성
 - `pol-coin-tracker/src/trace.rs`: 자산 흐름 BFS
 
+관련 설계·검증 문서는 다음과 같다.
+
+- `TEST.md`: 실제 블록 탐색기 거래와 XLSX를 비교하는 수동 검증 계획
+- `WALLET_INFO.md`: 공개 지갑정보 worksheet 추가 설계 계획
+
 ## 빌드와 검증
 
 워크스페이스 루트에서 다음을 기본 검증으로 사용한다.
@@ -243,5 +248,6 @@ WSL에서 GUI 스모크 테스트를 `timeout`으로 종료하면 Windows 프로
 ## 문서 동기화
 
 사용자에게 보이는 옵션, 지원 체인, 제한 또는 출력 형식이 바뀌면 `README.md`와 이
-문서를 함께 갱신한다. `CLAUDE.md`는 도구 호환용 진입점이며 상세 규칙의 단일 원본은
-이 `AGENTS.md`다.
+문서를 함께 갱신한다. 실제 거래 검증 절차가 바뀌면 `TEST.md`, 공개 지갑정보
+worksheet 설계가 바뀌면 `WALLET_INFO.md`도 함께 갱신한다. `CLAUDE.md`는 도구
+호환용 진입점이며 상세 규칙의 단일 원본은 이 `AGENTS.md`다.

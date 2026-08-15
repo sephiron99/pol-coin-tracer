@@ -115,6 +115,11 @@ Windows에서 두 CLI를 탭 UI로 실행합니다. 실행파일은 GUI와 같�
 timezone = "Asia/Seoul"   # IANA 이름, 파일이 없으면 기본 KST
 ```
 
+## 개발 문서
+
+- [`TEST.md`](TEST.md) — 실제 블록 탐색기 거래와 XLSX를 비교하는 수동 검증 계획
+- [`WALLET_INFO.md`](WALLET_INFO.md) — 공개 지갑정보 worksheet 추가 설계 계획
+
 ## 주의
 
 - **API 키와 지갑 주소를 소스에 하드코딩하지 마세요.** 환경변수나 CLI 옵션으로 주입하세요.
