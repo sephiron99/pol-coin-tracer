@@ -314,7 +314,7 @@ fn write_manual(workbook: &mut Workbook) -> Result<(), XlsxError> {
         ),
         (
             "블록체인이름",
-            "조회한 체인 (예: mainnet, polygon, bitcoin)",
+            "조회한 체인. mainnet은 Ethereum Mainnet을 의미함 (예: mainnet, polygon, bitcoin)",
         ),
         (
             "Fee",
