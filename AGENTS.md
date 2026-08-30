@@ -220,6 +220,8 @@ WSL에서 GUI 스모크 테스트를 `timeout`으로 종료하면 Windows 프로
   같은 창에 여러 번 등록하지 않는다.
 - WinSafe의 `IsDialogMessage`가 Edit의 `Esc`를 dialog 취소로 처리하지 않도록 Edit
   서브클래스의 `WM_GETDLGCODE`/`Esc` 방어를 유지한다.
+- 날짜 입력은 `DTS_SHOWNONE | DTS_SHORTDATECENTURYFORMAT` Date and Time Picker를
+  사용한다. 펼침형 월간 달력을 유지하도록 `DTS_UPDOWN`을 추가하지 않는다.
 - 클래식 콤보박스는 생성 높이가 드롭다운 전체 높이다. 생성 후 `SetWindowPos`로
   충분한 목록 높이를 확보하는 로직을 유지한다.
 - 이 크레이트는 32비트 타겟이다. WinSafe 0.0.28 COM 파일 대화상자는 Rust ABI

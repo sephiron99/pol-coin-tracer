@@ -1,6 +1,6 @@
 //! GUI 본체 — ledger/tracker 탭에서 입력받은 옵션으로 내장 workflow를 실행하고,
 //! 결과를 출력 영역(textarea)에 표시한다.
-//! 모든 입력칸은 히스토리 콤보박스(최근 10개, ↓키로 드롭다운)이며
+//! 날짜는 Windows Date and Time Picker, 나머지 입력은 히스토리 콤보박스이며
 //! 히스토리는 %APPDATA%\pol-coin-analyzer\history.tsv에 저장 (API 키는 세션 내에서만)
 
 use std::cell::RefCell;
@@ -172,6 +172,10 @@ const VK_DOWN: usize = 0x28;
 const DLGC_WANTMESSAGE: isize = 0x0004;
 const CB_SHOWDROPDOWN: u32 = 0x014F;
 const CB_GETDROPPEDSTATE: u32 = 0x0157;
+const DTM_FIRST: u32 = 0x1000;
+const DTM_SETSYSTEMTIME: u32 = DTM_FIRST + 2;
+const DTM_SETFORMATW: u32 = DTM_FIRST + 50;
+const GDT_NONE: usize = 1;
 
 /// Edit의 Esc가 `IsDialogMessage`에서 dialog 취소 명령으로 바뀌지 않게 소비한다.
 /// 콤보 내부 Edit이면 목록이 닫혀 있을 때 ↓키로 드롭다운을 여는 기능도 처리한다.
@@ -293,6 +297,67 @@ fn hist_combo(
     HistField { cb, id }
 }
 
+// ── 날짜 선택기 ────────────────────────────────────────────────────────────
+
+#[derive(Clone)]
+struct DateField {
+    picker: gui::DateTimePicker,
+}
+
+impl DateField {
+    /// 체크가 해제된 DTP는 기존의 빈 날짜와 동일하게 `None`으로 해석한다.
+    fn date(&self, field: &str) -> Result<Option<NaiveDate>, String> {
+        match self.picker.date() {
+            Ok(value) => {
+                NaiveDate::from_ymd_opt(value.wYear.into(), value.wMonth.into(), value.wDay.into())
+                    .map(Some)
+                    .ok_or_else(|| {
+                        format!(
+                            "{field}에서 올바르지 않은 날짜를 선택했습니다: {:04}-{:02}-{:02}",
+                            value.wYear, value.wMonth, value.wDay
+                        )
+                    })
+            }
+            Err(error) if error == co::ERROR::INVALID_DATA => Ok(None),
+            Err(error) => Err(format!("{field}을(를) 읽을 수 없습니다: {error}")),
+        }
+    }
+
+    /// 표시 형식을 고정하고 최초 상태를 '날짜 없음'으로 만든다.
+    fn initialize(&self) {
+        let format: Vec<u16> = "yyyy-MM-dd"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        unsafe {
+            SendMessageW(
+                self.picker.hwnd().ptr(),
+                DTM_SETFORMATW,
+                0,
+                format.as_ptr() as isize,
+            );
+            SendMessageW(self.picker.hwnd().ptr(), DTM_SETSYSTEMTIME, GDT_NONE, 0);
+            // DTP도 IsDialogMessage의 Esc 취소 대상이 되지 않도록 같은 방어를 적용한다.
+            SetWindowSubclass(self.picker.hwnd().ptr(), edit_key_proc, 1, 0);
+        }
+    }
+}
+
+/// `DTS_UPDOWN`을 제외해 아래 화살표로 월간 달력이 펼쳐지는 expanded UI를 사용한다.
+fn date_picker(parent: &(impl GuiParent + 'static), x: i32, y: i32) -> DateField {
+    DateField {
+        picker: gui::DateTimePicker::new(
+            parent,
+            gui::DateTimePickerOpts {
+                position: gui::dpi(x, y),
+                width: gui::dpi_x(110),
+                control_style: co::DTS::SHOWNONE | co::DTS::SHORTDATECENTURYFORMAT,
+                ..Default::default()
+            },
+        ),
+    }
+}
+
 // ── 실행 ──────────────────────────────────────────────────────────────────
 
 fn optional_string(value: String) -> Option<String> {
@@ -302,19 +367,6 @@ fn optional_string(value: String) -> Option<String> {
 
 fn required_string(value: String, field: &str) -> Result<String, String> {
     optional_string(value).ok_or_else(|| format!("{field}을(를) 입력하세요"))
-}
-
-fn optional_date(value: String, field: &str) -> Result<Option<NaiveDate>, String> {
-    optional_string(value)
-        .map(|value| {
-            NaiveDate::parse_from_str(&value, "%Y-%m-%d")
-                .map_err(|_| format!("{field}은(는) YYYY-MM-DD 형식이어야 합니다: {value}"))
-        })
-        .transpose()
-}
-
-fn required_date(value: String, field: &str) -> Result<NaiveDate, String> {
-    optional_date(value, field)?.ok_or_else(|| format!("{field}을(를) 입력하세요"))
 }
 
 fn required_number<T>(value: String, field: &str) -> Result<T, String>
@@ -523,9 +575,9 @@ impl LedgerTab {
             label(&page, "API 키", 430, 40);
             api_key = hist_combo(&page, &h, "ledger_api", "", 490, 40, 220);
             label(&page, "시작일", 10, 70);
-            from = hist_combo(&page, &h, "ledger_from", "", 110, 70, 100);
+            from = date_picker(&page, 110, 70);
             label(&page, "종료일", 230, 70);
-            to = hist_combo(&page, &h, "ledger_to", "", 300, 70, 100);
+            to = date_picker(&page, 300, 70);
             label(&page, "출력파일", 430, 70);
             output = hist_combo(&page, &h, "ledger_output", "", 490, 70, 220);
             label(&page, "타겟 tx", 10, 100);
@@ -548,19 +600,20 @@ impl LedgerTab {
             wallet.clone(),
             chain.clone(),
             api_key.clone(),
-            from.clone(),
-            to.clone(),
             output.clone(),
             tx.clone(),
         ];
 
         page.on().wm_create({
             let fields = hist_fields.clone();
+            let (from, to) = (from.clone(), to.clone());
             let out = out.clone();
             move |_| {
                 for f in &fields {
                     attach_down_open(&f.cb);
                 }
+                from.initialize();
+                to.initialize();
                 attach_escape_guard(&out);
                 Ok(0)
             }
@@ -587,20 +640,19 @@ impl LedgerTab {
                     wallet.text(),
                     chain.text(),
                     api_key.text(),
-                    from.text(),
-                    to.text(),
                     output.text(),
                     tx.text(),
                 );
+                let dates = (from.date("시작일"), to.date("종료일"));
                 spawn_run(&page, &run_btn2, &out, move || {
                     let options = LedgerOptions {
                         wallet: required_string(values.0, "지갑주소")?,
                         chain: optional_string(values.1),
                         api_key: optional_string(values.2),
-                        from: optional_date(values.3, "시작일")?,
-                        to: optional_date(values.4, "종료일")?,
-                        output: optional_string(values.5).map(PathBuf::from),
-                        tx: optional_string(values.6),
+                        from: dates.0?,
+                        to: dates.1?,
+                        output: optional_string(values.3).map(PathBuf::from),
+                        tx: optional_string(values.4),
                     };
                     let runtime = tokio::runtime::Builder::new_multi_thread()
                         .enable_all()
@@ -640,9 +692,9 @@ impl TrackerTab {
             label(&page, "API 키", 430, 40);
             api_key = hist_combo(&page, &h, "tracker_api", "", 490, 40, 220);
             label(&page, "시작일", 10, 70);
-            from = hist_combo(&page, &h, "tracker_from", "", 110, 70, 100);
+            from = date_picker(&page, 110, 70);
             label(&page, "종료일", 230, 70);
-            to = hist_combo(&page, &h, "tracker_to", "", 300, 70, 100);
+            to = date_picker(&page, 300, 70);
             label(&page, "출력파일", 430, 70);
             output = hist_combo(&page, &h, "tracker_output", "", 490, 70, 220);
             label(&page, "깊이", 10, 100);
@@ -671,8 +723,6 @@ impl TrackerTab {
             asset.clone(),
             chain.clone(),
             api_key.clone(),
-            from.clone(),
-            to.clone(),
             output.clone(),
             depth.clone(),
             max_children.clone(),
@@ -682,11 +732,14 @@ impl TrackerTab {
 
         page.on().wm_create({
             let fields = hist_fields.clone();
+            let (from, to) = (from.clone(), to.clone());
             let out = out.clone();
             move |_| {
                 for f in &fields {
                     attach_down_open(&f.cb);
                 }
+                from.initialize();
+                to.initialize();
                 attach_escape_guard(&out);
                 Ok(0)
             }
@@ -714,27 +767,26 @@ impl TrackerTab {
                     asset.text(),
                     chain.text(),
                     api_key.text(),
-                    from.text(),
-                    to.text(),
                     output.text(),
                     depth.text(),
                     max_children.text(),
                     max_wallets.text(),
                     tx.text(),
                 );
+                let dates = (from.date("시작일"), to.date("종료일"));
                 spawn_run(&page, &run_btn2, &out, move || {
                     let options = TrackerOptions {
                         wallet: required_string(values.0, "지갑주소")?,
                         asset: required_string(values.1, "자산")?,
                         chain: optional_string(values.2),
                         api_key: optional_string(values.3),
-                        from: required_date(values.4, "시작일")?,
-                        to: optional_date(values.5, "종료일")?,
-                        output: optional_string(values.6).map(PathBuf::from),
-                        depth: required_number(values.7, "깊이")?,
-                        max_children: required_number(values.8, "자식 상한")?,
-                        max_wallets: required_number(values.9, "지갑 상한")?,
-                        tx: optional_string(values.10),
+                        from: dates.0?.ok_or_else(|| "시작일을 선택하세요".to_string())?,
+                        to: dates.1?,
+                        output: optional_string(values.4).map(PathBuf::from),
+                        depth: required_number(values.5, "깊이")?,
+                        max_children: required_number(values.6, "자식 상한")?,
+                        max_wallets: required_number(values.7, "지갑 상한")?,
+                        tx: optional_string(values.8),
                     };
                     let runtime = tokio::runtime::Builder::new_multi_thread()
                         .enable_all()
