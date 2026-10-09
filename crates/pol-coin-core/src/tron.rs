@@ -126,11 +126,6 @@ impl TronAdapter {
             )
             .await?;
         txs.reverse();
-        // 같은 시각이면 수수료(네이티브) 행이 토큰 행보다 앞에 오도록 먼저 쌓는다 (EVM과 동일)
-        let mut records: Vec<TransferRecord> = txs
-            .iter()
-            .flat_map(|tx| tx_to_records(tx, &wallet_hex, wallet))
-            .collect();
 
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
 
@@ -144,10 +139,7 @@ impl TronAdapter {
             )
             .await?;
         tokens.reverse();
-        records.extend(tokens.iter().filter_map(|t| trc20_to_record(t, wallet)));
-
-        records.sort_by_key(|r| r.time); // 안정 정렬 — 같은 시각이면 위 적재 순서 유지
-        Ok(records)
+        Ok(merge_records(&txs, &tokens, &wallet_hex, wallet))
     }
 }
 
@@ -334,6 +326,23 @@ struct TokenInfo {
 }
 
 // ── 레코드 변환 ───────────────────────────────────────────────────────────
+
+/// 두 엔드포인트의 수집물(각각 시간 오름차순) → 시간 오름차순 병합 레코드
+fn merge_records(
+    txs: &[TronTx],
+    tokens: &[Trc20Tx],
+    wallet_hex: &str,
+    wallet_b58: &str,
+) -> Vec<TransferRecord> {
+    // 같은 시각이면 수수료(네이티브) 행이 토큰 행보다 앞에 오도록 먼저 쌓는다 (EVM과 동일)
+    let mut records: Vec<TransferRecord> = txs
+        .iter()
+        .flat_map(|tx| tx_to_records(tx, wallet_hex, wallet_b58))
+        .collect();
+    records.extend(tokens.iter().filter_map(|t| trc20_to_record(t, wallet_b58)));
+    records.sort_by_key(|r| r.time); // 안정 정렬 — 같은 시각이면 위 적재 순서 유지
+    records
+}
 
 /// 네이티브 트랜잭션 하나 → 레코드들 (본 계약 + 내부 트랜잭션)
 fn tx_to_records(tx: &TronTx, wallet_hex: &str, wallet_b58: &str) -> Vec<TransferRecord> {
@@ -651,5 +660,68 @@ mod tests {
 
         // 지갑과 무관한 전송은 None
         assert!(trc20_to_record(&t, "T딴지갑").is_none());
+    }
+
+    // 실제 메인넷 응답 재생 — 출처와 수집 시점은 fixtures/README.md.
+    // SunSwap V2 라우터로 USDT를 TRX로 스왑: 받은 TRX는 내부 트랜잭션으로만 들어온다
+    #[test]
+    fn fixture_swap_usdt_to_trx_with_internal_payout() {
+        const WALLET: &str = "TNk5j6cD8BnnCXtjkgpzk6DBeVk2byasaN";
+        const ROUTER: &str = "TKzxdSv2FZKQrEqkKVgp5DcwEXBEKMg2Ax";
+        const PAIR: &str = "TFGDbUyP8xez44C76fin3bn3Ss6jugoUwJ";
+        const HASH: &str = "5dc7ad1e322853d2d5e481f160908c7039257137a9463c04b83ebb928806b752";
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-9; // 1 sun = 1e-6
+
+        // fetch_window와 같은 순서: 내림차순 응답을 뒤집어 병합
+        let mut txs = serde_json::from_str::<Page<TronTx>>(include_str!(
+            "../fixtures/tron/swap_usdt_trx.transactions.json"
+        ))
+        .unwrap()
+        .data;
+        txs.reverse();
+        let mut tokens = serde_json::from_str::<Page<Trc20Tx>>(include_str!(
+            "../fixtures/tron/swap_usdt_trx.trc20.json"
+        ))
+        .unwrap()
+        .data;
+        tokens.reverse();
+        let mut r = merge_records(&txs, &tokens, &base58_to_hex41(WALLET).unwrap(), WALLET);
+        crate::record::annotate_swaps(&mut r);
+
+        assert_eq!(r.len(), 3);
+        for x in &r {
+            assert_eq!(x.hash, HASH);
+            assert_eq!(x.time.timestamp_millis(), 1_791_504_462_000);
+            assert_eq!(x.chain, "tron");
+        }
+
+        // 컨트랙트 호출 행: TRX 유출 없이 수수료(net_fee 0.54 + energy_fee 19.0865)만
+        assert_eq!(r[0].direction, Direction::Out);
+        assert_eq!(r[0].asset, "TRX");
+        assert_eq!(r[0].amount, 0.0);
+        assert!(close(r[0].fee.unwrap(), 19.6265));
+        assert_eq!(r[0].from.as_deref(), Some(WALLET));
+        assert_eq!(r[0].to.as_deref(), Some(ROUTER));
+        assert_eq!(r[0].note, "스왑(USDT→TRX), 컨트랙트 호출");
+
+        // 내부 트랜잭션 9건 중 지갑이 받는 1건만 — 페어→라우터의 같은 금액 이동은 제외
+        assert_eq!(r[1].direction, Direction::In);
+        assert_eq!(r[1].asset, "TRX");
+        assert!(close(r[1].amount, 248.384745));
+        assert_eq!(r[1].fee, None);
+        assert_eq!(r[1].from.as_deref(), Some(ROUTER));
+        assert_eq!(r[1].to.as_deref(), Some(WALLET));
+        assert_eq!(r[1].note, "스왑(USDT→TRX), 내부 트랜잭션");
+
+        assert_eq!(r[2].direction, Direction::Out);
+        assert_eq!(r[2].asset, "USDT");
+        assert!(close(r[2].amount, 83.036565));
+        assert_eq!(r[2].fee, None);
+        assert_eq!(r[2].from.as_deref(), Some(WALLET));
+        assert_eq!(r[2].to.as_deref(), Some(PAIR));
+        assert_eq!(
+            r[2].note,
+            "스왑(USDT→TRX), TRC-20(TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t)"
+        );
     }
 }

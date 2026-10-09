@@ -175,25 +175,44 @@ impl EvmAdapter {
             .unwrap_or("");
         let chain_name = self.chain.to_string();
 
-        // 병합 후 시간 오름차순 안정 정렬 — 같은 시각이면 일반(수수료 행)이 토큰·내부 행보다 앞
-        let mut records: Vec<TransferRecord> = normals
-            .iter()
-            .map(|t| normal_to_record(t, address, native, &chain_name))
-            .chain(
-                erc20s
-                    .iter()
-                    .map(|e| erc20_to_record(e, address, &chain_name)),
-            )
-            .chain(
-                internals
-                    .iter()
-                    .filter(|i| i.is_error == "0" && parse_u256(&i.value) > U256::ZERO)
-                    .map(|i| internal_to_record(i, address, native, &chain_name)),
-            )
-            .collect();
-        records.sort_by_key(|r| r.time);
-        Ok(records)
+        Ok(merge_records(
+            &normals,
+            &erc20s,
+            &internals,
+            address,
+            native,
+            &chain_name,
+        ))
     }
+}
+
+/// 세 목록(각각 시간 오름차순) → 시간 오름차순 병합 레코드. 실패·0값 내부 이동은 제외
+fn merge_records(
+    normals: &[NormalTransaction],
+    erc20s: &[Erc20Transfer],
+    internals: &[InternalTransaction],
+    address: Address,
+    native: &str,
+    chain_name: &str,
+) -> Vec<TransferRecord> {
+    // 병합 후 시간 오름차순 안정 정렬 — 같은 시각이면 일반(수수료 행)이 토큰·내부 행보다 앞
+    let mut records: Vec<TransferRecord> = normals
+        .iter()
+        .map(|t| normal_to_record(t, address, native, chain_name))
+        .chain(
+            erc20s
+                .iter()
+                .map(|e| erc20_to_record(e, address, chain_name)),
+        )
+        .chain(
+            internals
+                .iter()
+                .filter(|i| i.is_error == "0" && parse_u256(&i.value) > U256::ZERO)
+                .map(|i| internal_to_record(i, address, native, chain_name)),
+        )
+        .collect();
+    records.sort_by_key(|r| r.time);
+    records
 }
 
 impl ChainAdapter for EvmAdapter {
@@ -401,5 +420,155 @@ mod tests {
         assert_eq!(record.direction, Direction::In);
         assert!((record.amount - 0.25).abs() < 1e-12);
         assert_eq!(record.note, "내부 트랜잭션");
+    }
+
+    // 실제 메인넷 응답 재생 — 출처와 수집 시점은 fixtures/README.md.
+    // 연속 3블록: Uniswap V2 유동성 회수(ETH는 내부 트랜잭션) → 실패한 스왑 → SNTL→ETH 스왑
+    #[test]
+    fn fixture_remove_liquidity_failed_swap_then_swap_to_eth() {
+        const FIXTURE_WALLET: &str = "0x14056023d479d9fb19dc95f50750f6a4bd5b1057";
+        const ROUTER: &str = "0x7a250d5630b4cf539739df2c5dacb4c659f2488d";
+        const PAIR: &str = "0x73a195aa3942110d9a5d5753d4092a4452d61f74";
+        const SNTL: &str = "ERC-20(0x0ebf9578aa630e9afc1b17f7b7beebbe884e29cb)";
+        const REMOVE: &str = "0x95526cd814fa9dff1446f6188ccd5eed47e1918ef977ddacd240e37936fb42c8";
+        const FAILED: &str = "0xc06700489a1c4541d8122631e2b9776ebdb4aed9bae3b1b512c5ea9bac22b600";
+        const SWAP: &str = "0xcaa5d82e2a11f5d749c7be47b666de393311b0bd24044c4f3a4037c329b0fc8a";
+        // f64 유효자리(약 15자리) 안에서 비교
+        let close = |a: f64, b: f64| (a - b).abs() <= 1e-12 * b.abs().max(1.0);
+        fn result<T: serde::de::DeserializeOwned>(json: &str) -> Vec<T> {
+            serde_json::from_value(serde_json::from_str::<Value>(json).unwrap()["result"].clone())
+                .unwrap()
+        }
+
+        let normals: Vec<NormalTransaction> =
+            result(include_str!("../fixtures/evm/swap_sntl_eth.txlist.json"));
+        let erc20s: Vec<Erc20Transfer> =
+            result(include_str!("../fixtures/evm/swap_sntl_eth.tokentx.json"));
+        let internals: Vec<InternalTransaction> = result(include_str!(
+            "../fixtures/evm/swap_sntl_eth.txlistinternal.json"
+        ));
+        let mut r = merge_records(
+            &normals,
+            &erc20s,
+            &internals,
+            FIXTURE_WALLET.parse().unwrap(),
+            "ETH",
+            "mainnet",
+        );
+        crate::record::annotate_swaps(&mut r);
+
+        // (방향, 자산, 수량, 수수료, 상대방, 해시, 시각, 비고) — Fee = gasPrice × gasUsed
+        let liquidity = "스왑(UNI-V2→SNTL,ETH)";
+        let expected = [
+            (
+                Direction::Out,
+                "ETH",
+                0.0,
+                Some(0.000_676_959_994_644_48),
+                ROUTER,
+                REMOVE,
+                1_791_529_079,
+                liquidity.to_string(),
+            ),
+            (
+                Direction::Out,
+                "UNI-V2",
+                116_189.500_386_222_5,
+                None,
+                PAIR,
+                REMOVE,
+                1_791_529_079,
+                format!("{liquidity}, ERC-20({PAIR})"),
+            ),
+            (
+                Direction::In,
+                "SNTL",
+                19_284_228_907.870_16,
+                None,
+                ROUTER,
+                REMOVE,
+                1_791_529_079,
+                format!("{liquidity}, {SNTL}"),
+            ),
+            (
+                Direction::In,
+                "ETH",
+                0.700_632_163_500_765,
+                None,
+                ROUTER,
+                REMOVE,
+                1_791_529_079,
+                format!("{liquidity}, 내부 트랜잭션"),
+            ),
+            // 실패 거래는 수수료만 — 토큰·내부 행이 없어 스왑으로 묶이지 않는다
+            (
+                Direction::Out,
+                "ETH",
+                0.0,
+                Some(0.000_015_114_080_134_503),
+                ROUTER,
+                FAILED,
+                1_791_529_091,
+                "실패".to_string(),
+            ),
+            (
+                Direction::Out,
+                "ETH",
+                0.0,
+                Some(0.000_013_347_309_444_168),
+                ROUTER,
+                SWAP,
+                1_791_529_103,
+                "스왑(SNTL→ETH)".to_string(),
+            ),
+            (
+                Direction::Out,
+                "SNTL",
+                1_928_422_890.787_016,
+                None,
+                PAIR,
+                SWAP,
+                1_791_529_103,
+                format!("스왑(SNTL→ETH), {SNTL}"),
+            ),
+            (
+                Direction::In,
+                "ETH",
+                0.000_057_788_651_726_21,
+                None,
+                ROUTER,
+                SWAP,
+                1_791_529_103,
+                "스왑(SNTL→ETH), 내부 트랜잭션".to_string(),
+            ),
+        ];
+        assert_eq!(r.len(), expected.len());
+        for (x, (direction, asset, amount, fee, counterparty, hash, time, note)) in
+            r.iter().zip(expected)
+        {
+            assert_eq!(x.direction, direction, "{hash} {asset}");
+            assert_eq!(x.asset, asset, "{hash}");
+            assert!(close(x.amount, amount), "{hash} {asset}: {}", x.amount);
+            assert_eq!(x.fee.is_some(), fee.is_some(), "{hash} {asset}");
+            assert!(
+                close(x.fee.unwrap_or(0.0), fee.unwrap_or(0.0)),
+                "{hash} {asset}: {:?}",
+                x.fee
+            );
+            // 표시 주소는 EIP-55 체크섬 표기라 대소문자 무시 비교
+            let (own, other) = match direction {
+                Direction::In => (&x.to, &x.from),
+                Direction::Out => (&x.from, &x.to),
+            };
+            assert!(own.as_deref().unwrap().eq_ignore_ascii_case(FIXTURE_WALLET));
+            assert!(
+                other.as_deref().unwrap().eq_ignore_ascii_case(counterparty),
+                "{hash} {asset}"
+            );
+            assert_eq!(x.hash, hash);
+            assert_eq!(x.time.timestamp(), time, "{hash} {asset}");
+            assert_eq!(x.chain, "mainnet");
+            assert_eq!(x.note, note);
+        }
     }
 }

@@ -144,11 +144,6 @@ impl TonAdapter {
             )
             .await?;
         txs.reverse();
-        // 같은 시각이면 수수료(네이티브) 행이 토큰 행보다 앞에 오도록 먼저 쌓는다
-        let mut records: Vec<TransferRecord> = txs
-            .iter()
-            .flat_map(|tx| tx_to_records(tx, &wallet_raw, wallet))
-            .collect();
 
         tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
 
@@ -178,48 +173,14 @@ impl TonAdapter {
                 meta.insert(master, m);
             }
         }
-        records.extend(
-            transfers
-                .iter()
-                .filter_map(|t| jetton_to_record(t, &wallet_raw, &meta)),
-        );
-
-        records.sort_by_key(|r| r.time); // 안정 정렬 — 같은 시각이면 위 적재 순서 유지
-        Ok(records)
+        Ok(merge_records(&txs, &transfers, &wallet_raw, wallet, &meta))
     }
 
     /// jetton 마스터 → (심볼, 정밀도). 조회 실패·미기재면 (축약 주소, 9)
     async fn fetch_jetton_meta(&self, master_raw: &str) -> (String, u32) {
-        let fallback_symbol = KNOWN_JETTONS
-            .iter()
-            .find(|(a, _)| *a == master_raw)
-            .map(|(_, s)| s.to_string())
-            .unwrap_or_else(|| {
-                let eq = raw_to_friendly(master_raw);
-                format!("{}…", eq.get(..8).unwrap_or(&eq))
-            });
         let url = format!("{API_BASE}/jetton/masters?address={master_raw}");
-        let Ok(resp) = self.get_json::<MastersResp>(&url).await else {
-            return (fallback_symbol, 9);
-        };
-        let content = resp
-            .jetton_masters
-            .first()
-            .and_then(|m| m.jetton_content.clone());
-        let symbol = content
-            .as_ref()
-            .and_then(|c| c.get("symbol").and_then(|s| s.as_str()).map(String::from))
-            .unwrap_or(fallback_symbol);
-        let decimals = content
-            .as_ref()
-            .and_then(|c| c.get("decimals"))
-            .and_then(|d| {
-                d.as_str()
-                    .and_then(|s| s.parse().ok())
-                    .or(d.as_u64().map(|n| n as u32))
-            })
-            .unwrap_or(9); // jetton 표준 기본값
-        (symbol, decimals)
+        let resp = self.get_json::<MastersResp>(&url).await.ok();
+        jetton_meta(master_raw, resp.as_ref())
     }
 }
 
@@ -371,6 +332,55 @@ struct JettonMaster {
 }
 
 // ── 레코드 변환 ───────────────────────────────────────────────────────────
+
+/// 마스터 조회 응답 → (심볼, 정밀도). 응답이 없거나 미기재면 (내장 매핑 또는 축약 주소, 9)
+fn jetton_meta(master_raw: &str, resp: Option<&MastersResp>) -> (String, u32) {
+    let fallback_symbol = KNOWN_JETTONS
+        .iter()
+        .find(|(a, _)| *a == master_raw)
+        .map(|(_, s)| s.to_string())
+        .unwrap_or_else(|| {
+            let eq = raw_to_friendly(master_raw);
+            format!("{}…", eq.get(..8).unwrap_or(&eq))
+        });
+    let content = resp
+        .and_then(|r| r.jetton_masters.first())
+        .and_then(|m| m.jetton_content.as_ref());
+    let symbol = content
+        .and_then(|c| c.get("symbol").and_then(|s| s.as_str()).map(String::from))
+        .unwrap_or(fallback_symbol);
+    let decimals = content
+        .and_then(|c| c.get("decimals"))
+        .and_then(|d| {
+            d.as_str()
+                .and_then(|s| s.parse().ok())
+                .or(d.as_u64().map(|n| n as u32))
+        })
+        .unwrap_or(9); // jetton 표준 기본값
+    (symbol, decimals)
+}
+
+/// 두 엔드포인트의 수집물(각각 시간 오름차순) → 시간 오름차순 병합 레코드
+fn merge_records(
+    txs: &[TonTx],
+    transfers: &[JettonTransfer],
+    wallet_raw: &str,
+    wallet_display: &str,
+    meta: &HashMap<String, (String, u32)>,
+) -> Vec<TransferRecord> {
+    // 같은 시각이면 수수료(네이티브) 행이 토큰 행보다 앞에 오도록 먼저 쌓는다
+    let mut records: Vec<TransferRecord> = txs
+        .iter()
+        .flat_map(|tx| tx_to_records(tx, wallet_raw, wallet_display))
+        .collect();
+    records.extend(
+        transfers
+            .iter()
+            .filter_map(|t| jetton_to_record(t, wallet_raw, meta)),
+    );
+    records.sort_by_key(|r| r.time); // 안정 정렬 — 같은 시각이면 위 적재 순서 유지
+    records
+}
 
 /// 계정 트랜잭션 하나 → 레코드들. 수수료는 첫 행에만 붙인다(이중 차감 방지)
 fn tx_to_records(tx: &TonTx, wallet_raw: &str, wallet_display: &str) -> Vec<TransferRecord> {
@@ -640,5 +650,134 @@ mod tests {
         assert!(jetton_to_record(&aborted, W_RAW, &meta).is_none());
         aborted.transaction_aborted = false;
         assert!(jetton_to_record(&aborted, "0:없는지갑", &meta).is_none());
+    }
+
+    // 실제 메인넷 응답 재생 — 출처와 수집 시점은 fixtures/README.md.
+    // 200초 창: TON 입금 2건 → USDT 출금(가스 0.05 TON 발신) → 잔여 가스 환급
+    #[test]
+    fn fixture_jetton_usdt_out_with_gas_refund() {
+        const WALLET: &str = "EQDhTGlAMcMbTPeb7C-eUuK9-UWXGD7rL6Ipf2XYi0UF3EQ9";
+        const USDT_MASTER: &str =
+            "0:b113a994b5024a16719f69139328eb759596c38a25f59028b146fecdc3621dfe";
+        const RECIPIENT: &str = "EQDJlZqZfh1OQ4PY2ze4bSEBznjc8fGzkE2YiP5XLvDv1M6u";
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-10; // 1 nanoton = 1e-9
+
+        // fetch_window와 같은 순서: 내림차순 응답을 뒤집어 병합
+        let mut txs = serde_json::from_str::<TxResp>(include_str!(
+            "../fixtures/ton/jetton_usdt_out.transactions.json"
+        ))
+        .unwrap()
+        .transactions;
+        txs.reverse();
+        let mut transfers = serde_json::from_str::<JettonResp>(include_str!(
+            "../fixtures/ton/jetton_usdt_out.jetton_transfers.json"
+        ))
+        .unwrap()
+        .jetton_transfers;
+        transfers.reverse();
+        // USDT 마스터 메타데이터는 오프체인 URI라 심볼이 없다 → 내장 매핑, 정밀도는 응답값
+        let masters: MastersResp = serde_json::from_str(include_str!(
+            "../fixtures/ton/jetton_usdt_out.jetton_master.json"
+        ))
+        .unwrap();
+        let usdt = jetton_meta(USDT_MASTER, Some(&masters));
+        assert_eq!(usdt, ("USDT".to_string(), 6));
+        let meta = HashMap::from([(USDT_MASTER.to_string(), usdt)]);
+
+        let wallet_raw = TonAddress::from_str(WALLET)
+            .unwrap()
+            .to_hex()
+            .to_ascii_lowercase();
+        let mut r = merge_records(&txs, &transfers, &wallet_raw, WALLET, &meta);
+        crate::record::annotate_swaps(&mut r);
+
+        // (방향, 자산, 수량, 수수료, 상대방, 해시, 시각)
+        let expected = [
+            (
+                Direction::In,
+                "TON",
+                0.016367243,
+                Some(0.001451019),
+                RECIPIENT,
+                "221a44f245563e7843fe3fded609082ed466eb888d203f2da4017f31950d7c8a",
+                1_791_499_925,
+            ),
+            (
+                Direction::In,
+                "TON",
+                0.00001,
+                Some(0.000006668),
+                "EQBg9LXjcLBwkCJbTV9e8-HiiT7CMEPQjXMTxnzglP6_hMSP",
+                "71fe7e768adf5b21b4c7eb015a0556c444811a38b5d6aecf36fcba80f2dff66b",
+                1_791_499_950,
+            ),
+            // 지갑의 jetton 지갑으로 가스 발신: Fee = total_fees 395069 + fwd_fee 80535
+            (
+                Direction::Out,
+                "TON",
+                0.05,
+                Some(0.000475604),
+                "EQBmX2jp-XO5c2KiiCahxknS6N_SpsJ1PYlJ13S7K30bx7db",
+                "cbf32c196193bba356c17b60a08d9a0c7df4184cf6b53edaa5b5e2b2696217c9",
+                1_791_499_995,
+            ),
+            // 같은 초의 잔여 가스 환급 — 발신 뒤에 와야 한다(lt 순)
+            (
+                Direction::In,
+                "TON",
+                0.049503061,
+                Some(0.000006667),
+                "EQBmY2_1mWgO118g8EQq5mSdGcNCKM1H7FA4aBXy_sCjhjiU",
+                "7cc7930610f1f20dabe2e06239be8a059051e8b569145ffaf8f304c7a087bf4b",
+                1_791_499_995,
+            ),
+            (
+                Direction::Out,
+                "USDT",
+                33.7,
+                None,
+                RECIPIENT,
+                "083924217340b6c11a2efd3010ae8e8efcb078470f51d5c5dadf4b1856b5ffb3",
+                1_791_499_995,
+            ),
+        ];
+        assert_eq!(r.len(), expected.len());
+        for (x, (direction, asset, amount, fee, counterparty, hash, now)) in r.iter().zip(expected)
+        {
+            assert_eq!(x.direction, direction, "{hash}");
+            assert_eq!(x.asset, asset, "{hash}");
+            assert!(close(x.amount, amount), "{hash}: {}", x.amount);
+            assert_eq!(x.fee.is_some(), fee.is_some(), "{hash}");
+            assert!(close(x.fee.unwrap_or(0.0), fee.unwrap_or(0.0)), "{hash}");
+            let (own, other) = match direction {
+                Direction::In => (&x.to, &x.from),
+                Direction::Out => (&x.from, &x.to),
+            };
+            assert_eq!(own.as_deref(), Some(WALLET), "{hash}");
+            assert_eq!(other.as_deref(), Some(counterparty), "{hash}");
+            assert_eq!(x.hash, hash);
+            assert_eq!(x.time.timestamp(), now, "{hash}");
+            assert_eq!(x.chain, "ton");
+        }
+        // 해시가 서로 달라 스왑으로 묶이지 않는다
+        assert!(r[..4].iter().all(|x| x.note.is_empty()));
+        assert_eq!(
+            r[4].note,
+            "Jetton(EQCxE6mUtQJKFnGfaROTKOt1lZbDiiX1kCixRv7Nw2Id_sDs)"
+        );
+
+        // 온체인 잔고 대조: 응답의 account_state_before(첫 tx) → account_state_after(끝 tx)
+        let ton_delta: f64 = r
+            .iter()
+            .map(|x| {
+                let amount = match (x.asset.as_str(), x.direction) {
+                    ("TON", Direction::In) => x.amount,
+                    ("TON", Direction::Out) => -x.amount,
+                    _ => 0.0,
+                };
+                amount - x.fee.unwrap_or(0.0)
+            })
+            .sum();
+        assert!(close(0.046443964 + ton_delta, 0.060384310));
     }
 }

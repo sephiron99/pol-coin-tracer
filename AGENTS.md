@@ -246,6 +246,9 @@ WSL에서 GUI 스모크 테스트를 `timeout`으로 종료하면 Windows 프로
 - 실제 거래 회귀 테스트는 공개 메인넷 API 응답을 JSON fixture로 저장하고, 이를
   `TransferRecord`로 재생한 결과를 검증한다. 생성된 XLSX만 golden input으로 삼지
   않는다.
+- fixture는 `crates/pol-coin-core/fixtures/<체인>/`에 원시 응답 그대로 두고, 출처와
+  수집 시점은 같은 디렉터리의 `README.md`에 기록한다. 어댑터의 `merge_records`로
+  재생하는 `fixture_*` 테스트를 해당 어댑터 모듈에 둔다.
 - 기본 테스트에서 실시간 API를 호출하지 않는다. 선택적 live smoke test는 명시적인
   환경변수와 `#[ignore]`를 사용한다.
 - 실제 fixture는 최소한 방향, 주소, 자산 식별자, 수량, 수수료, 해시, 시각, 정렬,
